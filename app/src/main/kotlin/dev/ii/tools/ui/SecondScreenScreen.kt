@@ -403,6 +403,7 @@ fun SecondScreenView(onDone: () -> Unit) {
     val audioOn by SecondScreen.audio.collectAsStateWithLifecycle()
     val p = prefs ?: ScreenPrefs()
     val ready = state as? ScreenState.Ready
+    val sessionToken = remember { ready?.token }
 
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -419,7 +420,8 @@ fun SecondScreenView(onDone: () -> Unit) {
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
             view.keepScreenOn = false
-            SecondScreen.stop()
+            // Only stop if this session is still active (don't wipe a Failed state or a fallback Starting).
+            if (sessionToken != null) SecondScreen.stop(onlyToken = sessionToken)
         }
     }
     // The panel at its highest refresh while the PC's screen is up: an adaptive-refresh
@@ -570,8 +572,12 @@ fun SecondScreenView(onDone: () -> Unit) {
                                         it.start()
                                     }
                                 } else {
-                                    ScreenStream(r.port, r.token, r.width, r.height, h.surface) { failed ->
-                                        if (failed) SecondScreen.failed("stream") else SecondScreen.stop()
+                                    ScreenStream(r.port, r.token, r.width, r.height, h.surface) { failed, connectFailed ->
+                                        when {
+                                            connectFailed -> SecondScreen.usbConnectFailed(r.mode)
+                                            failed -> SecondScreen.failed("stream")
+                                            else -> SecondScreen.stop(onlyToken = r.token)
+                                        }
                                     }.also {
                                         SecondScreen.attachSession(it)
                                         it.start()
