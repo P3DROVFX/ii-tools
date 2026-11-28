@@ -226,7 +226,7 @@ class WallpaperActivity : ScreenActivity() {
     @Composable
     override fun Screen() = WallpaperScreen(
         shared = intent?.takeIf { it.action == Intent.ACTION_SEND }
-            ?.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java),
+            ?.let { androidx.core.content.IntentCompat.getParcelableExtra(it, Intent.EXTRA_STREAM, android.net.Uri::class.java) },
         onBack = ::finish,
         onDone = ::finish,
     )

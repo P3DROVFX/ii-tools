@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -42,7 +43,11 @@ object ShotSync {
     private const val ALBUM = "Pictures/ii tools"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    val PERMISSION = Manifest.permission.READ_MEDIA_IMAGES
+    val PERMISSION: String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
 
     fun receives(ctx: Context) = prefs(ctx).getBoolean(RECEIVE, false)
     fun sends(ctx: Context) = prefs(ctx).getBoolean(SEND, true)
@@ -101,7 +106,9 @@ object ShotSync {
             .apply {
                 bitmap?.let {
                     setLargeIcon(it)
-                    style = Notification.BigPictureStyle().bigPicture(it).showBigPictureWhenCollapsed(true)
+                    style = Notification.BigPictureStyle().bigPicture(it).apply {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) showBigPictureWhenCollapsed(true)
+                    }
                 }
             }
             .build()

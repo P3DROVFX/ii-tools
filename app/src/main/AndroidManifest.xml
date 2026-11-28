@@ -33,6 +33,7 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <!-- Screenshots (Fase 2.7) and Phone gallery: photos and videos for the PC. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
@@ -43,6 +44,7 @@
     <!-- Optional: the PC creates and edits the phone's events. -->
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- The PC browses the phone's storage (SFTP), as with KDE Connect. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
@@ -357,9 +359,10 @@
                 android:resource="@xml/deck_widget_info" />
         </receiver>
 
-        <!-- The shell's desktop widgets on the home screen (dev.ii.tools.widgets). -->
+        <!-- The shell's desktop widgets on the home screen (dev.ii.tools.widgets, Android 12+ only). -->
         <receiver
             android:name=".widgets.PosterMediaWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_poster">
             <intent-filter>
@@ -372,6 +375,7 @@
 
         <receiver
             android:name=".widgets.DeckMediaWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_deck">
             <intent-filter>
@@ -384,6 +388,7 @@
 
         <receiver
             android:name=".widgets.HaloMediaWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_halo">
             <intent-filter>
@@ -396,6 +401,7 @@
 
         <receiver
             android:name=".widgets.CoverMediaWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_cover">
             <intent-filter>
@@ -408,6 +414,7 @@
 
         <receiver
             android:name=".widgets.MonthTallWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_month_tall">
             <intent-filter>
@@ -420,6 +427,7 @@
 
         <receiver
             android:name=".widgets.BloomClockWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_bloom">
             <intent-filter>
@@ -432,6 +440,7 @@
 
         <receiver
             android:name=".widgets.WeatherStripWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_weather_strip">
             <intent-filter>
@@ -444,6 +453,7 @@
 
         <receiver
             android:name=".widgets.WeatherMonolithWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_weather_monolith">
             <intent-filter>
@@ -456,6 +466,7 @@
 
         <receiver
             android:name=".widgets.DateTypeWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_date_type">
             <intent-filter>
@@ -468,6 +479,7 @@
 
         <receiver
             android:name=".widgets.DateShapesWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_date_shapes">
             <intent-filter>
@@ -480,6 +492,7 @@
 
         <receiver
             android:name=".widgets.DateBannerWidget"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false"
             android:label="@string/wl_date_banner">
             <intent-filter>
@@ -493,6 +506,7 @@
         <!-- Date widgets: midnight, clock, zone and language changes. -->
         <receiver
             android:name=".widgets.DateTick"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.TIME_SET" />
@@ -504,11 +518,13 @@
         <!-- The weather widgets' half-hourly refresh (an inexact, non-wakeup alarm). -->
         <receiver
             android:name=".widgets.WeatherTick"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false" />
 
         <!-- Transport keys on the media widgets. -->
         <receiver
             android:name=".widgets.MediaWidgetAction"
+            android:enabled="@bool/shell_widgets_enabled"
             android:exported="false" />
 
         <!-- Keeps the app alive while "Stay connected" is on. -->

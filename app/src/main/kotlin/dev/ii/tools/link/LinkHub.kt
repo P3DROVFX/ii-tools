@@ -934,7 +934,8 @@ object LinkHub {
                 val caps = cm.getNetworkCapabilities(n) ?: return@any false
                 caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
                     caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ||
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_USB)
+                    (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                        caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_USB))
             }
         }.getOrDefault(true)
     }

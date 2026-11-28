@@ -142,7 +142,13 @@ object PhoneWeather {
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
         // The last fix any app got: no radio is woken for a widget.
         return runCatching {
-            listOf(LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)
+            val providers = buildList {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+                add(LocationManager.NETWORK_PROVIDER)
+                add(LocationManager.PASSIVE_PROVIDER)
+                add(LocationManager.GPS_PROVIDER)
+            }
+            providers
                 .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
                 .maxByOrNull { it.time }
                 ?.let { it.latitude to it.longitude }

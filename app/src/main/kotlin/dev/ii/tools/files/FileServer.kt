@@ -46,6 +46,7 @@ import java.nio.channels.Channel
 import java.nio.file.CopyOption
 import java.nio.file.OpenOption
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -79,7 +80,7 @@ object FileServer {
         System.setProperty(SecurityUtils.SECURITY_PROVIDER_REGISTRARS, "") // no BouncyCastle
         System.setProperty("org.apache.sshd.common.io.IoServiceFactoryFactory", "org.apache.sshd.common.io.nio2.Nio2ServiceFactoryFactory")
         // Android has no home folder, which SSHD looks up.
-        PathUtils.setUserHomeFolderResolver { Path.of("/") }
+        PathUtils.setUserHomeFolderResolver { Paths.get("/") }
     }
 
     fun isEnabled(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ENABLED, true)
@@ -116,7 +117,7 @@ object FileServer {
         val volumes = ctx.getSystemService(StorageManager::class.java).storageVolumes
             .mapNotNull { v -> v.directory?.let { it.path to v.getDescription(ctx) } }
         if (volumes.isEmpty()) return reply(JSONObject().put("err", "no_storage"))
-        storage.storageDirs = volumes.map { Path.of(it.first) }
+        storage.storageDirs = volumes.map { Paths.get(it.first) }
 
         val keys = hostKey(ctx)
         val s = server?.takeIf { it.isStarted } ?: build(ctx, keys).also { sshd ->

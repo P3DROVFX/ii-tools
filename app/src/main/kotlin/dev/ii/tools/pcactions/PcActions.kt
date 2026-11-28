@@ -115,8 +115,7 @@ object PcActions {
             play()
         }
         runCatching {
-            app.getSystemService(VibratorManager::class.java).defaultVibrator
-                .vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 400), 0))
+            vibrator(app)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 400), 0))
         }
         val nm = app.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
@@ -157,7 +156,7 @@ object PcActions {
         stopTask = null
         ringtone?.stop()
         ringtone = null
-        runCatching { app.getSystemService(VibratorManager::class.java).defaultVibrator.cancel() }
+        runCatching { vibrator(app)?.cancel() }
         if (savedVolume >= 0) {
             runCatching { app.getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_ALARM, savedVolume, 0) }
             savedVolume = -1
@@ -168,6 +167,14 @@ object PcActions {
             reportRinging(false)
         }
     }
+
+    private fun vibrator(ctx: Context): android.os.Vibrator? =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            ctx.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            ctx.getSystemService(android.os.Vibrator::class.java)
+        }
 
     // ── Files from the Phone tab ──────────────────────────────────────────
 

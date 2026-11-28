@@ -396,7 +396,9 @@ object AppUpdate {
      * then [ready] (tap to install) or [failed] (tap to open the update page).
      */
     private fun notifyDownload(app: Context, release: ReleaseInfo, progress: Int? = null, ready: Intent? = null, failed: UpdateError? = null) {
-        if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
         ensureDownloadChannel(app)
         val version = release.version.toString()
         val openPage = PendingIntent.getActivity(
@@ -428,7 +430,8 @@ object AppUpdate {
                 if (Build.VERSION.SDK_INT >= 36) {
                     b.setStyle(Notification.ProgressStyle().setStyledByProgress(true).setProgress(p))
                         .setShortCriticalText("$p%")
-                        .setRequestPromotedOngoing(true)
+                    @Suppress("NewApi")
+                    runCatching { b.setRequestPromotedOngoing(true) }
                 } else {
                     b.setProgress(100, p, false)
                 }
@@ -502,7 +505,9 @@ object AppUpdate {
     private fun maybeNotify(app: Context, latest: ReleaseInfo?, dismissedTag: String?, notifiedTag: String?) {
         if (latest == null) return
         if (latest.tagName == dismissedTag || latest.tagName == notifiedTag) return
-        if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
 
         ensureChannel(app)
         val open = PendingIntent.getActivity(

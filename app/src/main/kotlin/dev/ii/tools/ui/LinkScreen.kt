@@ -318,12 +318,16 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
         item {
             CardGroup {
                 PermissionRow(stringResource(R.string.perm_listener), stringResource(R.string.settings_listener_body), R.drawable.rounded_notifications, s.listener, listenerSettings)
-                PermissionRow(stringResource(R.string.perm_post), stringResource(R.string.settings_post_body), R.drawable.rounded_notification_add, s.post) {
-                    askPost.launch(Manifest.permission.POST_NOTIFICATIONS)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    PermissionRow(stringResource(R.string.perm_post), stringResource(R.string.settings_post_body), R.drawable.rounded_notification_add, s.post) {
+                        askPost.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                 }
                 PermissionRow(stringResource(R.string.perm_phone), stringResource(R.string.perm_phone_body), R.drawable.rounded_call, s.phone) { askPhone.launch(CallWatcher.PERMISSIONS) }
                 PermissionRow(stringResource(R.string.perm_contacts), stringResource(R.string.perm_contacts_body), R.drawable.rounded_contacts, s.contacts) { askContacts.launch(PhoneData.CONTACTS) }
-                PermissionRow(stringResource(R.string.perm_bluetooth), stringResource(R.string.perm_bluetooth_body), R.drawable.rounded_bluetooth, s.bluetooth) { askBluetooth.launch(PhoneData.BLUETOOTH) }
+                if (PhoneData.needsBluetoothPermission()) {
+                    PermissionRow(stringResource(R.string.perm_bluetooth), stringResource(R.string.perm_bluetooth_body), R.drawable.rounded_bluetooth, s.bluetooth) { askBluetooth.launch(PhoneData.BLUETOOTH) }
+                }
                 PermissionRow(stringResource(R.string.cal_perm_read), stringResource(R.string.cal_perm_read_body), R.drawable.rounded_calendar_month, calendarOk) {
                     askCalendar.launch(PhoneCalendar.READ)
                 }
@@ -345,8 +349,10 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
                     cameraPerm.granted,
                     cameraPerm.request,
                 )
-                PermissionRow(stringResource(R.string.settings_restricted), stringResource(R.string.clip_step_restricted_body), R.drawable.rounded_shield, !s.restricted) {
-                    ctx.startActivity(ClipWatchService.appInfoIntent(ctx))
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    PermissionRow(stringResource(R.string.settings_restricted), stringResource(R.string.clip_step_restricted_body), R.drawable.rounded_shield, !s.restricted) {
+                        ctx.startActivity(ClipWatchService.appInfoIntent(ctx))
+                    }
                 }
                 PermissionRow(stringResource(R.string.settings_copy_service), stringResource(R.string.clip_step_service_body), R.drawable.rounded_content_paste, s.copyService) {
                     ClipWatchService.openSettings(ctx)

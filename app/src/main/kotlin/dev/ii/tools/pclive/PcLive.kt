@@ -178,7 +178,7 @@ object PcLive {
                 when (kind) {
                     "alarm" -> Notification.CATEGORY_ALARM
                     "progress" -> Notification.CATEGORY_PROGRESS
-                    else -> Notification.CATEGORY_STOPWATCH
+                    else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Notification.CATEGORY_STOPWATCH else Notification.CATEGORY_PROGRESS
                 },
             )
         if (text.isNotEmpty()) b.setContentText(text)
@@ -232,8 +232,9 @@ object PcLive {
             if (progress >= 0) b.setShortCriticalText("$progress%")
         }
 
+        @android.annotation.SuppressLint("NewApi")
         fun promoteOngoing(b: Notification.Builder) {
-            b.setRequestPromotedOngoing(true)
+            runCatching { b.setRequestPromotedOngoing(true) }
         }
     }
 }
