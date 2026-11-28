@@ -19,7 +19,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.ii.tools"
-        minSdk = 30 // Android 11+ (Material You dynamic colour on 12+)
+        minSdk = 28 // Android 9+ (Material You dynamic colour on 12+)
         targetSdk = 37
         versionCode = 10502 // major * 10000 + minor * 100 + patch
         versionName = "1.5.2"

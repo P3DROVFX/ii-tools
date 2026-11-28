@@ -154,7 +154,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
             photos = ShotSync.canWatch(ctx),
             gallery = Gallery.hasPermission(ctx),
             galleryImages = Gallery.canReadImages(ctx),
-            files = FileServer.hasPermission(),
+            files = FileServer.hasPermission(ctx),
             usageAccess = PhoneUsage.hasPermission(ctx),
             restricted = ClipWatchService.restricted(ctx),
             copyService = ClipWatchService.isEnabled(ctx),
@@ -207,6 +207,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
         Gallery.onPermissionChanged(ctx)
     }
     val askPost = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { s = read() }
+    val askFiles = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { s = read() }
     // Optional, for the home screen widgets: they redraw with what was granted.
     fun granted(p: String) = ctx.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
     var calendarOk by remember { mutableStateOf(granted(Manifest.permission.READ_CALENDAR)) }
@@ -337,7 +338,8 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
                 PermissionRow(stringResource(R.string.perm_photos), stringResource(R.string.perm_photos_body), R.drawable.rounded_photo_library, s.photos) { askPhotos.launch(ShotSync.PERMISSION) }
                 PermissionRow(stringResource(R.string.perm_gallery), stringResource(R.string.perm_gallery_body), R.drawable.rounded_photo_library, s.gallery) { askGallery.launch(Gallery.PERMISSIONS) }
                 PermissionRow(stringResource(R.string.perm_files), stringResource(R.string.perm_files_body), R.drawable.rounded_folder_open, s.files) {
-                    ctx.startActivity(FileServer.permissionIntent(ctx))
+                    if (FileServer.needsRuntimePermission()) askFiles.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    else ctx.startActivity(FileServer.permissionIntent(ctx))
                 }
                 PermissionRow(stringResource(R.string.perm_usage), stringResource(R.string.perm_usage_body), R.drawable.rounded_schedule, s.usageAccess) {
                     ctx.startActivity(PhoneUsage.permissionIntent(ctx))

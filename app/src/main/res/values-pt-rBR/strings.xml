@@ -31,6 +31,10 @@
     <string name="link_title">Conectar ao PC</string>
     <string name="pair_title">Parear com o PC</string>
     <string name="pair_scan">Escanear QR code</string>
+    <string name="pair_paste">Colar link de pareamento</string>
+    <string name="pair_paste_placeholder">iilink://pair?…</string>
+    <string name="pair_connect">Conectar</string>
+    <string name="pair_scanner_unavailable">O leitor de QR do Google não está disponível neste aparelho. Cole o link de pareamento abaixo ou escaneie com outro app de QR.</string>
     <string name="pair_working">Pareando…</string>
     <string name="pair_invalid">Esse não é um código de pareamento do ii tools.</string>
     <string name="problem_unreachable">Não foi possível alcançar o PC. Ele está ligado e na mesma rede?</string>

@@ -419,7 +419,16 @@ object Gallery {
             return
         }
         val bytes = try {
-            val bmp = ctx.contentResolver.loadThumbnail(uri, Size(THUMB_SIZE, THUMB_SIZE), null)
+            val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ctx.contentResolver.loadThumbnail(uri, Size(THUMB_SIZE, THUMB_SIZE), null)
+            } else {
+                @Suppress("DEPRECATION")
+                if (ref?.mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) {
+                    MediaStore.Video.Thumbnails.getThumbnail(ctx.contentResolver, id, MediaStore.Video.Thumbnails.MINI_KIND, null)
+                } else {
+                    MediaStore.Images.Thumbnails.getThumbnail(ctx.contentResolver, id, MediaStore.Images.Thumbnails.MINI_KIND, null)
+                } ?: return
+            }
             try {
                 ByteArrayOutputStream().apply { bmp.compress(Bitmap.CompressFormat.JPEG, 80, this) }.toByteArray()
             } finally {
@@ -557,6 +566,12 @@ object Gallery {
             val ready = CompletableDeferred<Unit>()
             baselineReady = ready
             val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        onMediaChange(ctx, listOfNotNull(uri), 0)
+                    }
+                }
+
                 override fun onChange(selfChange: Boolean, uris: Collection<Uri>, flags: Int) {
                     onMediaChange(ctx, uris, flags)
                 }

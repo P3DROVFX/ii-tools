@@ -93,10 +93,21 @@ object FileServer {
 
     fun caps(c: Context): List<String> = if (isEnabled(c)) listOf("files") else emptyList()
 
-    fun hasPermission(): Boolean = Environment.isExternalStorageManager()
+    fun hasPermission(c: Context): Boolean =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            c.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+
+    fun needsRuntimePermission(): Boolean = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R
 
     fun permissionIntent(c: Context): Intent =
-        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${c.packageName}"))
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${c.packageName}"))
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${c.packageName}"))
+        }
 
     /** `{"t":"files","a":"start"|"stop"}` from the PC. */
     fun command(c: Context, m: JSONObject) {
@@ -110,12 +121,22 @@ object FileServer {
     @Synchronized
     private fun start(ctx: Context) {
         if (!isEnabled(ctx)) return reply(JSONObject().put("err", "disabled"))
-        if (!hasPermission()) {
+        if (!hasPermission(ctx)) {
             askPermission(ctx)
             return reply(JSONObject().put("err", "permission"))
         }
         val volumes = ctx.getSystemService(StorageManager::class.java).storageVolumes
-            .mapNotNull { v -> v.directory?.let { it.path to v.getDescription(ctx) } }
+            .mapNotNull { v ->
+                val dir = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    v.directory
+                } else {
+                    runCatching {
+                        val path = v.javaClass.getMethod("getPath").invoke(v) as? String
+                        path?.let(::File)
+                    }.getOrNull() ?: if (v.isPrimary) @Suppress("DEPRECATION") Environment.getExternalStorageDirectory() else null
+                }
+                dir?.let { it.path to v.getDescription(ctx) }
+            }
         if (volumes.isEmpty()) return reply(JSONObject().put("err", "no_storage"))
         storage.storageDirs = volumes.map { Paths.get(it.first) }
 

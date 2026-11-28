@@ -273,7 +273,15 @@ object SecondScreen {
     fun start(ctx: Context, mode: String) {
         appCtx = ctx.applicationContext
         // The whole display, cutout included, held sideways: the extended output's size.
-        val b = ctx.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val wm = ctx.getSystemService(WindowManager::class.java)
+        val b = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            wm.maximumWindowMetrics.bounds
+        } else {
+            val dm = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
+        }
         val p = prefs(ctx).value ?: ScreenPrefs()
         val hasWifi = LinkHub.shell.value?.caps?.contains("screenWifi") == true
         val transport = if (hasWifi) p.transport else "usb"

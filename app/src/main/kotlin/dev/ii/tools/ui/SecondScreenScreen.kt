@@ -407,7 +407,13 @@ fun SecondScreenView(onDone: () -> Unit) {
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         val window = (view.context as? Activity)?.window
-        window?.attributes = window?.attributes?.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
+        window?.attributes = window?.attributes?.apply {
+            layoutInDisplayCutoutMode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         val bars = window?.let { WindowCompat.getInsetsController(it, view) }
         bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars?.hide(WindowInsetsCompat.Type.systemBars())
@@ -422,7 +428,12 @@ fun SecondScreenView(onDone: () -> Unit) {
     DisposableEffect(Unit) {
         val act = view.context as? Activity
         val window = act?.window
-        val display = act?.display
+        val display = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            act?.display
+        } else {
+            @Suppress("DEPRECATION")
+            act?.windowManager?.defaultDisplay
+        }
         val cur = display?.mode
         val best = display?.supportedModes
             ?.filter { cur == null || (it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight) }

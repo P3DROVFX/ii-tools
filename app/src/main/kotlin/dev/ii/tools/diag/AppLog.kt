@@ -281,31 +281,34 @@ object AppLog {
         )
     }
 
-    private fun readExitReasons(ctx: Context): String = runCatching {
-        val am = ctx.getSystemService(ActivityManager::class.java) ?: return ""
-        val reasons = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
-        buildString {
-            for (info in reasons) {
-                append(iso(info.timestamp))
-                    .append("  reason=").append(exitReasonName(info.reason))
-                    .append("  status=").append(info.status)
-                    .append("  rss=").append(info.rss / 1024).append("MB")
-                info.description?.takeIf { it.isNotBlank() }?.let { append("  desc=").append(it) }
-                append('\n')
-                if (info.reason == ApplicationExitInfo.REASON_CRASH ||
-                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
-                    info.reason == ApplicationExitInfo.REASON_ANR
-                ) {
-                    runCatching {
-                        info.traceInputStream?.bufferedReader()?.use { it.readText() }
-                    }.getOrNull()?.takeIf { it.isNotBlank() }?.let { trace ->
-                        append(if (trace.length > 8192) trace.take(8192) + "\n...(truncated)\n" else trace)
-                        if (!trace.endsWith('\n')) append('\n')
+    private fun readExitReasons(ctx: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        return runCatching {
+            val am = ctx.getSystemService(ActivityManager::class.java) ?: return ""
+            val reasons = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
+            buildString {
+                for (info in reasons) {
+                    append(iso(info.timestamp))
+                        .append("  reason=").append(exitReasonName(info.reason))
+                        .append("  status=").append(info.status)
+                        .append("  rss=").append(info.rss / 1024).append("MB")
+                    info.description?.takeIf { it.isNotBlank() }?.let { append("  desc=").append(it) }
+                    append('\n')
+                    if (info.reason == ApplicationExitInfo.REASON_CRASH ||
+                        info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                        info.reason == ApplicationExitInfo.REASON_ANR
+                    ) {
+                        runCatching {
+                            info.traceInputStream?.bufferedReader()?.use { it.readText() }
+                        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { trace ->
+                            append(if (trace.length > 8192) trace.take(8192) + "\n...(truncated)\n" else trace)
+                            if (!trace.endsWith('\n')) append('\n')
+                        }
                     }
                 }
             }
-        }
-    }.getOrDefault("")
+        }.getOrDefault("")
+    }
 
     private fun exitReasonName(reason: Int): String = when (reason) {
         ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"

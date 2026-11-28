@@ -363,7 +363,10 @@ object PhoneData {
             // which no installed app gets: only the overall level is readable.
             if (level !in 0..100) continue
 
-            val name = runCatching { device.alias?.takeIf { it.isNotBlank() } ?: device.name?.takeIf { it.isNotBlank() } }
+            val name = runCatching {
+                val alias = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) device.alias else null
+                alias?.takeIf { it.isNotBlank() } ?: device.name?.takeIf { it.isNotBlank() }
+            }
                 .getOrNull()
                 ?.trim()
                 ?: "Bluetooth"

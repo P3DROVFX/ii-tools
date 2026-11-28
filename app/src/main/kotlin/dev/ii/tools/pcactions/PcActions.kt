@@ -180,21 +180,42 @@ object PcActions {
 
     /** Into Downloads, then a notification that opens it. */
     fun saveDownload(ctx: Context, file: File, name: String): Boolean {
-        val resolver = ctx.contentResolver
         val mime = android.webkit.MimeTypeMap.getSingleton()
             .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.IS_PENDING, 1)
+        val uri = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val resolver = ctx.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val u = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return false
+            val ok = runCatching { resolver.openOutputStream(u)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null }.getOrDefault(false)
+            if (!ok) {
+                resolver.delete(u, null, null)
+                return false
+            }
+            resolver.update(u, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            u
+        } else {
+            if (ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return false
+            }
+            @Suppress("DEPRECATION")
+            val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            if (!dir.exists() && !dir.mkdirs()) return false
+            var dst = File(dir, name)
+            if (dst.exists()) {
+                val base = name.substringBeforeLast('.', name)
+                val ext = name.substringAfterLast('.', "").let { if (it.isNotEmpty() && '.' in name) ".$it" else "" }
+                dst = (1..999).asSequence().map { File(dir, "$base ($it)$ext") }.firstOrNull { !it.exists() }
+                    ?: File(dir, "${base}_${System.currentTimeMillis()}$ext")
+            }
+            val ok = runCatching { file.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }; true }.getOrDefault(false)
+            if (!ok) return false
+            android.media.MediaScannerConnection.scanFile(ctx, arrayOf(dst.path), arrayOf(mime), null)
+            androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", dst)
         }
-        val uri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return false
-        val ok = runCatching { resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null }.getOrDefault(false)
-        if (!ok) {
-            resolver.delete(uri, null, null)
-            return false
-        }
-        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
         val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         notify(ctx, ctx.getString(R.string.act_file, pcName()), name, open)

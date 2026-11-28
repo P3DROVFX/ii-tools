@@ -297,7 +297,8 @@ class ShareActivity : ScreenActivity() {
     override fun Screen() = ShareScreen(
         shared = Shared.from(intent),
         // From the share sheet's top row: a file goes straight to Downloads, no questions.
-        direct = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID) == dev.ii.tools.routines.ShortcutKit.SHARE_ID,
+        direct = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+            intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID) == dev.ii.tools.routines.ShortcutKit.SHARE_ID,
         onBack = ::finish,
         onDone = ::finish,
     )

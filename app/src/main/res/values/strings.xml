@@ -32,6 +32,10 @@
     <string name="link_title">Connect to PC</string>
     <string name="pair_title">Pair with your PC</string>
     <string name="pair_scan">Scan QR code</string>
+    <string name="pair_paste">Paste pairing link</string>
+    <string name="pair_paste_placeholder">iilink://pair?…</string>
+    <string name="pair_connect">Connect</string>
+    <string name="pair_scanner_unavailable">Google’s QR scanner isn’t available on this phone. Paste the pairing link below or scan with another QR app.</string>
     <string name="pair_working">Pairing…</string>
     <string name="pair_invalid">That is not an ii tools pairing code.</string>
     <string name="problem_unreachable">Can’t reach the PC. Is it on, and on the same network?</string>

@@ -362,11 +362,15 @@ object NotifMirror {
         val content = picture ?: large?.takeIf { largeIsContent }
         // Chat apps (Telegram) may leave the large icon out and put the photo on the
         // last message's sender.
-        val person = large?.takeIf { !largeIsContent } ?: runCatching {
-            Notification.MessagingStyle.Message
-                .getMessagesFromBundleArray(androidx.core.os.BundleCompat.getParcelableArray(e, Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java))
-                .lastOrNull()?.senderPerson?.icon?.loadDrawable(ctx)?.toBitmap()
-        }.getOrNull()
+        val person = large?.takeIf { !largeIsContent } ?: if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching {
+                Notification.MessagingStyle.Message
+                    .getMessagesFromBundleArray(androidx.core.os.BundleCompat.getParcelableArray(e, Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java))
+                    .lastOrNull()?.senderPerson?.icon?.loadDrawable(ctx)?.toBitmap()
+            }.getOrNull()
+        } else {
+            null
+        }
         return encode(content, IMAGE_MAX) to encode(person, AVATAR_MAX)
     }
 

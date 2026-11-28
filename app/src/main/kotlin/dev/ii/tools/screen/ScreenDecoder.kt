@@ -87,7 +87,9 @@ class ScreenDecoder(
         val c = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(mime)
         Log.i(StreamMetrics.TAG, "decoder ${c.name} for $mime")
         val format = MediaFormat.createVideoFormat(mime, width, height).apply {
-            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
             // Real-time, and as fast as it goes: a decoder pacing itself to a nominal rate
             // holds frames back.
             setInteger(MediaFormat.KEY_PRIORITY, 0)
@@ -162,10 +164,21 @@ internal fun pickDecoder(mime: String): String? {
         !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
             !info.name.endsWith(".secure")
     }
-    fun lowLatency(info: MediaCodecInfo) = runCatching {
-        info.getCapabilitiesForType(mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
-    }.getOrDefault(false)
-    return (decoders.firstOrNull { it.name.endsWith(".low_latency") && it.isHardwareAccelerated }
-        ?: decoders.firstOrNull { lowLatency(it) && it.isHardwareAccelerated }
-        ?: decoders.firstOrNull { it.isHardwareAccelerated })?.name
+    fun lowLatency(info: MediaCodecInfo) =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching {
+                info.getCapabilitiesForType(mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+    fun isHw(info: MediaCodecInfo) =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            info.isHardwareAccelerated
+        } else {
+            !info.name.startsWith("OMX.google.", ignoreCase = true) && !info.name.startsWith("c2.android.", ignoreCase = true)
+        }
+    return (decoders.firstOrNull { it.name.endsWith(".low_latency") && isHw(it) }
+        ?: decoders.firstOrNull { lowLatency(it) && isHw(it) }
+        ?: decoders.firstOrNull { isHw(it) })?.name
 }
