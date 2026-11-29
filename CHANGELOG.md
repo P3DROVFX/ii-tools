@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.0
+
+- **Vitals (contributed by @Scrimas):** shares the phone's Health Connect data (steps, heart
+  rate, sleep, calories, workouts, and history) over `ii link` with the shell's new *ii Vitals*
+  app and desktop widgets, sending only days with data and falling back to the full window when
+  no steps exist in the last 30 days.
+- **Unlock shell with biometrics:** adds a direct *Unlock with biometrics* button to the
+  *Unlock shell* card on Home using Android's native `BiometricPrompt` and the new `unlockBio`
+  command, unlocking the PC without typing the shell password (password stays as fallback).
+- **Android 9+ support:** lowers `minSdk` to 28 (Android 9) with API fallbacks and manual
+  pairing link support.
+- **Fix mirroring and extend issues:** avoids Exynos `NO_MEMORY` in `ScreenDecoder` by falling
+  back across decoder tiers, and falls back to Wi-Fi when second-screen USB connect fails in
+  *Auto* mode.
+- **Temperature units toggle in Settings:** adds a *Use Fahrenheit* switch under *Settings →
+  Home screen widgets* that immediately redraws the weather widgets in °C or °F.
+
 ## 1.5.2
 
 - **Lock state on Home & remote unlock:** when the PC's lock screen is active, the home hides
