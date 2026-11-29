@@ -494,6 +494,14 @@
     <string name="home_unlock_err_unavailable">Desbloqueio remoto indisponível nesta tela de bloqueio</string>
     <string name="home_unlock_err_failed">Não foi possível desbloquear o PC</string>
     <string name="home_unlock_unsupported">Atualize o shell ii no PC para desbloquear por aqui</string>
+    <string name="home_unlock_bio_action">Desbloquear com biometria</string>
+    <string name="home_unlock_bio_save">Salvar para desbloqueio biométrico</string>
+    <string name="home_unlock_bio_save_title">Salvar senha do shell</string>
+    <string name="home_unlock_bio_save_body">Autentique para desbloquear este PC com biometria</string>
+    <string name="home_unlock_bio_prompt_body">Confirme sua identidade para desbloquear o PC</string>
+    <string name="home_unlock_bio_forget">Remover biometria salva</string>
+    <string name="home_unlock_err_bio_invalidated">A biometria salva foi limpa — digite a senha novamente</string>
+    <string name="home_unlock_err_bio_failed">Falha na autenticação biométrica</string>
     <string name="home_pc_volume">Volume do PC</string>
     <string name="home_live">Ao vivo · %1$s</string>
     <string name="home_paused">Pausado</string>
@@ -1035,6 +1043,9 @@
     <string name="perm_widget_calendar_body">Pontos de evento e o próximo evento nos widgets de data</string>
     <string name="perm_widget_location">Localização para o clima</string>
     <string name="perm_widget_location_body">Os widgets de clima usam a localização aproximada do celular em vez da rede</string>
+    <string name="widget_temp_fahrenheit">Usar Fahrenheit</string>
+    <string name="widget_temp_unit_f">Os widgets de clima mostram Fahrenheit (°F)</string>
+    <string name="widget_temp_unit_c">Os widgets de clima mostram Celsius (°C)</string>
     <string name="settings_widgets">Widgets da tela inicial</string>
 
     <!-- Focus & timers -->

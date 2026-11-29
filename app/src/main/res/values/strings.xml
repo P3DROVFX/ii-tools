@@ -491,6 +491,14 @@
     <string name="home_unlock_err_unavailable">Remote unlock is unavailable on this lock screen</string>
     <string name="home_unlock_err_failed">Could not unlock the PC</string>
     <string name="home_unlock_unsupported">Update the ii shell on your PC to unlock from here</string>
+    <string name="home_unlock_bio_action">Unlock with biometrics</string>
+    <string name="home_unlock_bio_save">Save for biometric unlock</string>
+    <string name="home_unlock_bio_save_title">Save shell password</string>
+    <string name="home_unlock_bio_save_body">Authenticate to unlock this PC with biometrics</string>
+    <string name="home_unlock_bio_prompt_body">Confirm your identity to unlock the PC</string>
+    <string name="home_unlock_bio_forget">Remove saved biometrics</string>
+    <string name="home_unlock_err_bio_invalidated">Saved biometric unlock was cleared — enter the password again</string>
+    <string name="home_unlock_err_bio_failed">Biometric authentication failed</string>
     <string name="home_pc_volume">PC volume</string>
     <string name="home_live">Live · %1$s</string>
     <string name="home_paused">Paused</string>
@@ -1028,6 +1036,9 @@
     <string name="perm_widget_calendar_body">Event dots and the next event on the date widgets</string>
     <string name="perm_widget_location">Location for weather</string>
     <string name="perm_widget_location_body">Weather widgets use the phone\'s approximate location instead of the network\'s</string>
+    <string name="widget_temp_fahrenheit">Use Fahrenheit</string>
+    <string name="widget_temp_unit_f">Weather widgets show Fahrenheit (°F)</string>
+    <string name="widget_temp_unit_c">Weather widgets show Celsius (°C)</string>
     <string name="settings_widgets">Home screen widgets</string>
 
     <!-- Focus & timers -->

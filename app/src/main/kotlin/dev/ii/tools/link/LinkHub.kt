@@ -1473,6 +1473,9 @@ object LinkHub {
     /** Verifies [password] against the controlled PC's lock screen: null on unlock, else the error code. */
     suspend fun unlock(password: String): String? = run(sel, "unlock", password, UNLOCK_TIMEOUT_MS)
 
+    /** Unlocks the PC's lock screen directly after local biometric verification. */
+    suspend fun unlockBiometric(): String? = run(sel, "unlockBio", null, UNLOCK_TIMEOUT_MS)
+
     /**
      * Runs a `voice` command with immediate optimistic state on the controlled PC,
      * rolling back if the shell refuses.

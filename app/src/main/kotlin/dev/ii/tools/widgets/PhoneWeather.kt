@@ -25,6 +25,7 @@ import kotlin.math.roundToInt
 object PhoneWeather {
     private const val PREFS = "widget_weather"
     private const val KEY = "data"
+    private const val KEY_FAHRENHEIT = "use_fahrenheit"
     private const val FRESH_MS = 30 * 60_000L
 
     class Day(val date: LocalDate, val code: Int, val maxC: Int, val minC: Int)
@@ -37,8 +38,8 @@ object PhoneWeather {
         val sunset: LocalTime?,
         val days: List<Day>,
         val fetched: Long,
+        val fahrenheit: Boolean = systemFahrenheit(),
     ) {
-        val fahrenheit: Boolean get() = useFahrenheit()
         fun temp(c: Double): Int = if (fahrenheit) (c * 9 / 5 + 32).roundToInt() else c.roundToInt()
         fun temp(c: Int): Int = temp(c.toDouble())
         val now: Int get() = temp(tempC)
@@ -56,14 +57,25 @@ object PhoneWeather {
     }
 
     /** Settings → Regional preferences → Temperature (Android 14+), else the locale's default. */
-    fun useFahrenheit(): Boolean =
+    fun systemFahrenheit(): Boolean =
         androidx.core.text.util.LocalePreferences.getTemperatureUnit() == androidx.core.text.util.LocalePreferences.TemperatureUnit.FAHRENHEIT
+
+    /** User override in app settings, falling back to the system/locale default. */
+    fun useFahrenheit(ctx: Context): Boolean {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return if (prefs.contains(KEY_FAHRENHEIT)) prefs.getBoolean(KEY_FAHRENHEIT, false) else systemFahrenheit()
+    }
+
+    fun setUseFahrenheit(ctx: Context, fahrenheit: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_FAHRENHEIT, fahrenheit).apply()
+        ShellWidget.refresh(ctx, *WeatherWidget.WIDGETS)
+    }
 
     fun hasLocation(ctx: Context) =
         ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     fun cached(ctx: Context): Data? = runCatching {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)?.let { parse(JSONObject(it)) }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)?.let { parse(JSONObject(it), useFahrenheit(ctx)) }
     }.getOrNull()
 
     /** Fetches when the cache is older than 30 minutes, or [force]; returns what is there. */
@@ -108,7 +120,7 @@ object PhoneWeather {
             put("fetched", System.currentTimeMillis())
         }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, raw.toString()).apply()
-        return parse(raw)
+        return parse(raw, useFahrenheit(ctx))
     }
 
     private fun get(url: String): String =
@@ -117,7 +129,7 @@ object PhoneWeather {
             it.body.string()
         }
 
-    private fun parse(o: JSONObject): Data {
+    private fun parse(o: JSONObject, fahrenheit: Boolean): Data {
         val days = o.getJSONArray("days")
         val today = LocalDate.now()
         return Data(
@@ -132,6 +144,7 @@ object PhoneWeather {
                 Day(LocalDate.parse(d.getString("date")), d.getInt("code"), d.getInt("max"), d.getInt("min"))
             }.filter { !it.date.isBefore(today) },
             fetched = o.optLong("fetched"),
+            fahrenheit = fahrenheit,
         )
     }
 

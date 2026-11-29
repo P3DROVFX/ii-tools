@@ -404,16 +404,24 @@ private fun LazyListScope.lockedDashboard(
     onOpen: (Dest) -> Unit,
 ) {
     item(key = HomeCards.HERO) { PcHero(pc, shell, onOpen, lockedMode = true) }
-    item(key = "unlockShell") { UnlockShellCard(supported = "unlock" in shell.caps) }
+    item(key = "unlockShell") {
+        UnlockShellCard(
+            supported = "unlock" in shell.caps,
+            bioSupported = "unlockBio" in shell.caps,
+        )
+    }
     item(key = HomeCards.TOUCHPAD) { TouchpadCard("touchpad" in shell.caps, onOpen) }
 }
 
-/** Password prompt to unlock the PC's lock screen directly over ii link. */
+/** Password and direct biometric prompt to unlock the PC's lock screen over ii link. */
 @Composable
-private fun UnlockShellCard(supported: Boolean) {
+private fun UnlockShellCard(supported: Boolean, bioSupported: Boolean) {
+    val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val canBio = remember { dev.ii.tools.link.UnlockVault.canUseBiometric(ctx) }
+    val showBio = bioSupported && canBio
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var unlocking by remember { mutableStateOf(false) }
@@ -442,6 +450,35 @@ private fun UnlockShellCard(supported: Boolean) {
                 haptics.performHapticFeedback(HapticFeedbackType.Reject)
             }
         }
+    }
+
+    val unlockWithBio: () -> Unit = bio@{
+        if (!showBio || unlocking) return@bio
+        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+        error = null
+        dev.ii.tools.link.UnlockVault.authenticate(
+            ctx = ctx,
+            onSuccess = {
+                unlocking = true
+                error = null
+                scope.launch {
+                    val why = LinkHub.unlockBiometric()
+                    unlocking = false
+                    if (why == null) {
+                        password = ""
+                        haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                    } else {
+                        error = why
+                        haptics.performHapticFeedback(HapticFeedbackType.Reject)
+                    }
+                }
+            },
+            onCancel = {},
+            onError = {
+                error = it
+                haptics.performHapticFeedback(HapticFeedbackType.Reject)
+            },
+        )
     }
 
     val hasError = error != null
@@ -490,6 +527,27 @@ private fun UnlockShellCard(supported: Boolean) {
                     color = cs.onSurfaceVariant,
                 )
             } else {
+                if (showBio) {
+                    Button(
+                        onClick = unlockWithBio,
+                        enabled = !unlocking,
+                        shapes = ButtonDefaults.shapes(),
+                        colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        modifier = Modifier.fillMaxWidth().height(56.dp),
+                    ) {
+                        if (unlocking) {
+                            LoadingIndicator(Modifier.size(22.dp), color = cs.onPrimary)
+                            Spacer(Modifier.width(10.dp))
+                            Text(stringResource(R.string.home_unlock_checking), style = Expressive.title(15.sp), maxLines = 1)
+                        } else {
+                            Icon(painterResource(R.drawable.rounded_fingerprint), null, Modifier.size(22.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.home_unlock_bio_action), style = Expressive.title(15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+
                 TextField(
                     value = password,
                     onValueChange = {
@@ -541,6 +599,8 @@ private fun UnlockShellCard(supported: Boolean) {
                         "busy" -> stringResource(R.string.home_unlock_err_busy)
                         "disabled" -> stringResource(R.string.home_unlock_err_disabled)
                         "unavailable" -> stringResource(R.string.home_unlock_err_unavailable)
+                        "bio_invalidated" -> stringResource(R.string.home_unlock_err_bio_invalidated)
+                        "bio_failed", "bio_unavailable" -> stringResource(R.string.home_unlock_err_bio_failed)
                         else -> stringResource(R.string.home_unlock_err_failed)
                     }
                     Row(
@@ -567,15 +627,20 @@ private fun UnlockShellCard(supported: Boolean) {
                     }
                 }
 
+                val unlockColors = if (showBio) {
+                    ButtonDefaults.filledTonalButtonColors(containerColor = cs.secondaryContainer, contentColor = cs.onSecondaryContainer)
+                } else {
+                    ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary)
+                }
                 Button(
                     onClick = submit,
                     enabled = !unlocking && password.isNotEmpty(),
                     shapes = ButtonDefaults.shapes(),
-                    colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+                    colors = unlockColors,
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) {
-                    if (unlocking) {
+                    if (unlocking && !showBio) {
                         LoadingIndicator(Modifier.size(22.dp), color = cs.onPrimary)
                         Spacer(Modifier.width(10.dp))
                         Text(stringResource(R.string.home_unlock_checking), style = Expressive.title(15.sp), maxLines = 1)

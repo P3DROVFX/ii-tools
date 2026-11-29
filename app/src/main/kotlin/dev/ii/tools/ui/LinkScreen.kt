@@ -212,6 +212,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
     fun granted(p: String) = ctx.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
     var calendarOk by remember { mutableStateOf(granted(Manifest.permission.READ_CALENDAR)) }
     var locationOk by remember { mutableStateOf(granted(Manifest.permission.ACCESS_COARSE_LOCATION)) }
+    var useFahrenheit by remember { mutableStateOf(dev.ii.tools.widgets.PhoneWeather.useFahrenheit(ctx)) }
     val askCalendar = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         calendarOk = ok
         if (ok) dev.ii.tools.widgets.ShellWidget.refresh(ctx, *dev.ii.tools.widgets.DateData.WIDGETS)
@@ -241,6 +242,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
             PhoneCalendar.onPermissionChanged(ctx)
         }
         locationOk = granted(Manifest.permission.ACCESS_COARSE_LOCATION)
+        useFahrenheit = dev.ii.tools.widgets.PhoneWeather.useFahrenheit(ctx)
         calShare = PhoneCalendar.isEnabled(ctx)
         calEdits = PhoneCalendar.editsAllowed(ctx)
         s = next
@@ -374,6 +376,16 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
                 PermissionRow(stringResource(R.string.perm_widget_location), stringResource(R.string.perm_widget_location_body), R.drawable.rounded_location_on, locationOk) {
                     askLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
                 }
+                SwitchRow(
+                    title = stringResource(R.string.widget_temp_fahrenheit),
+                    checked = useFahrenheit,
+                    onCheckedChange = {
+                        useFahrenheit = it
+                        dev.ii.tools.widgets.PhoneWeather.setUseFahrenheit(ctx, it)
+                    },
+                    icon = R.drawable.rounded_thermostat,
+                    summary = stringResource(if (useFahrenheit) R.string.widget_temp_unit_f else R.string.widget_temp_unit_c),
+                )
             }
         }
 
