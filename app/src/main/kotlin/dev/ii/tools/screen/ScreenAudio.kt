@@ -21,13 +21,11 @@ import kotlin.math.roundToInt
  */
 class ScreenAudio {
 	private companion object {
-        	// Keep these 5 framing constants unchanged (must match screen.rs 10 ms Opus packets)
         	const val RATE = 48_000
         	const val FRAME_BYTES = 4 // 16-bit stereo
         	const val FRAME_MS = 10
         	const val FRAME_US = 10_000L
         	const val FRAME_SAMPLES = RATE / 100
-
 		const val MIN_TARGET_MS = 60
          	const val MAX_TARGET_MS = 250
   	        const val MARGIN_MS = 45.0
@@ -121,7 +119,7 @@ class ScreenAudio {
         drain()
         checkUnderrun()
 
-	val t = track
+	    val t = track
         val trackMs = if (t != null) (bufferedFrames(t) * 1000L / RATE).toInt() else 0
         val totalMs = trackMs + queue.size * FRAME_MS + FRAME_MS
         if (playing && totalMs > targetMs + SKIP_SLACK_MS) catchingUp = true
@@ -253,14 +251,14 @@ class ScreenAudio {
             start()
         }
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-	track = AudioTrack.Builder()
-         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-         .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-         .setBufferSizeInBytes(maxOf(min, ms(TRACK_BUFFER_MS) * FRAME_BYTES))
-         .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-         .setTransferMode(AudioTrack.MODE_STREAM)
-         .build()
-	written = 0L
+        track = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+            .setBufferSizeInBytes(maxOf(min, ms(TRACK_BUFFER_MS) * FRAME_BYTES))
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        written = 0L
         playing = false
         catchingUp = false
         lastPts = -1L

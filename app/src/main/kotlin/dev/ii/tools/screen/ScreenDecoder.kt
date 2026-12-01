@@ -174,7 +174,7 @@ class ScreenDecoder(
             val actualName = c.name
             val isQualcomm = actualName.contains("qti", ignoreCase = true) || actualName.contains("qcom", ignoreCase = true)
             Log.i(StreamMetrics.TAG, "decoder $actualName for $mime (tier=$codecTier)")
-	    val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+            val format = MediaFormat.createVideoFormat(mime, width, height).apply {
                 if (codecTier == TIER_LOW_LATENCY_HW) {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && supportsLowLatency(actualName, mime)) {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
