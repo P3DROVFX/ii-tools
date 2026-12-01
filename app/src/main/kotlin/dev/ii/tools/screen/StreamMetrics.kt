@@ -68,11 +68,11 @@ class StreamMetrics(private val onSecond: (Summary) -> Unit = {}) {
     }
 
     // Smooth pacing: the last frames' capture → decoded times (ns), and the delay most make.
-    private val lags = LongArray(240)
+    private val lags = LongArray(60)
+    private val lagScratch = LongArray(240)
     private var lagCount = 0
     private var lagAt = 0
     private var paceDelayNs = 0L
-
     /**
      * When to show the frame with pts [ptsUs], decoded at [decodedNs], for even motion: a
      * steady delay after its capture, the one 90 % of recent frames make, so a frame Wi-Fi
@@ -89,8 +89,9 @@ class StreamMetrics(private val onSecond: (Summary) -> Unit = {}) {
             if (lagCount < lags.size) lagCount++
             // Every 30 frames is enough for a delay that tracks seconds of Wi-Fi.
             if (lagAt % 30 == 0 || paceDelayNs == 0L) {
-                val sorted = lags.copyOf(lagCount).also { it.sort() }
-                paceDelayNs = sorted[(lagCount - 1) * 90 / 100]
+                System.arraycopy(lags, 0, lagScratch, 0, lagCount)
+                java.util.Arrays.sort(lagScratch, 0, lagCount)
+                paceDelayNs = lagScratch[(lagCount - 1) * 90 / 100]
             }
         }
         return maxOf(decodedNs, captureNs + paceDelayNs)

@@ -42,7 +42,7 @@ data class ScreenPrefs(
      * Frame pacing: false shows each frame the moment it is decoded (the least latency),
      * true a steady delay after its capture, so Wi-Fi's jitter doesn't show as uneven motion.
      */
-    val smooth: Boolean = false,
+    val smooth: Boolean = true,
 )
 
 /** Live stream telemetry while a Wi-Fi second-screen session is active. */
@@ -223,7 +223,7 @@ object SecondScreen {
                     ?: if (hevcSupported()) "hevc" else "h264",
                 barEdge = barEdge,
                 barAt = barAt,
-                smooth = p.getBoolean("smooth", false),
+                smooth = p.getBoolean("smooth", true),
             )
         }
         return _prefs.asStateFlow()

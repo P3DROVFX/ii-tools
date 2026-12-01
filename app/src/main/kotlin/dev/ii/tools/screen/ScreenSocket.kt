@@ -41,9 +41,9 @@ class ScreenSocket(
     companion object {
         private const val PATH = "/iilink/1/screen"
         // About 130 ms at 60 fps: a GC pause or a slow surface must not cost a key frame.
-        private const val MAX_QUEUED_FRAMES = 8
+        private const val MAX_QUEUED_FRAMES = 3
         // Short: a stream waiting for a key frame shows a frozen picture until it comes.
-        private const val IDR_COOLDOWN_MS = 500L
+        private const val IDR_COOLDOWN_MS = 150L
         private const val SEND_QUEUE_LIMIT = 64L * 1024L
         private const val PING_INTERVAL_MS = 1_000L
         private const val RECONNECT_MS = 9_000L
@@ -73,6 +73,8 @@ class ScreenSocket(
     @Volatile private var lastRttMs: Int? = null
     @Volatile private var lastStats: ScreenStats? = null
     @Volatile private var audio: ScreenAudio? = null
+    private val payloadLock = Any()
+    private val lifecycleLock = Any()
     private var audioGen = 0
     private var audioLastPts = -1L
     private var reconnectJob: Job? = null
@@ -175,8 +177,6 @@ class ScreenSocket(
         val kind = arr[0].toInt() and 0xFF
         var pts = 0L
         for (i in 1..8) pts = (pts shl 8) or (arr[i].toLong() and 0xFF)
-        // The PC's sound (screen.rs `Audio`): its own player, never queued behind video.
-        // The header's pts is its capture's number (0 from a PC before UDP sound).
         if (kind == 8) {
             audioGen = (pts and 0xFF).toInt()
             audioLastPts = -1L
@@ -188,7 +188,6 @@ class ScreenSocket(
             return
         }
         if (kind == 0 || kind == KIND_HEVC_CONFIG) {
-            // Codec config is never dropped.
             frameQueue.offer(Frame(kind, pts, arr))
             return
         }
@@ -196,27 +195,21 @@ class ScreenSocket(
         if (kind == 2) {
             awaitingKey = false
         } else if (awaitingKey) {
-            // A frame whose references were dropped draws smears: hold the last picture,
-            // and ask again if the first request went unanswered.
             requestIdr()
             return
         }
         if (frameQueue.size > MAX_QUEUED_FRAMES) {
             if (refreshing) {
-                // Skip the backlog and go on: the encoder refreshes the picture in waves,
-                // so the damage heals within a second without a key frame.
                 Log.w(StreamMetrics.TAG, "backlog ${frameQueue.size} frames: dropped (refreshing encoder)")
                 frameQueue.removeIf { it.kind == 1 }
+                while (frameQueue.size > MAX_QUEUED_FRAMES) frameQueue.poll()
             } else {
                 val lastKey = frameQueue.lastOrNull { it.kind == 2 }
                 if (lastKey != null) {
-                    // Start again from the newest key frame: everything after it is intact. Codec
-                    // configs stay: one before the key frame may carry new parameters for it.
                     var seen = false
                     frameQueue.removeIf { f -> if (f === lastKey) { seen = true; false } else !seen && f.kind != 0 && f.kind != KIND_HEVC_CONFIG }
                     Log.w(StreamMetrics.TAG, "backlog: skipped to the newest key frame")
                 } else {
-                    // Every later frame needs the dropped ones: none until a key frame.
                     frameQueue.removeIf { it.kind == 1 }
                     Log.w(StreamMetrics.TAG, "backlog: dropped, waiting for a key frame")
                     requestIdr()
@@ -229,7 +222,6 @@ class ScreenSocket(
         }
         frameQueue.offer(Frame(kind, pts, arr))
     }
-
     /** Each second's latency and fps, into the stats the live chip shows. */
     private fun onMetrics(s: StreamMetrics.Summary) {
         lastSummary = s
@@ -270,8 +262,8 @@ class ScreenSocket(
 
     /** A UDP frame parity couldn't rebuild: the frames after it need it. */
     @Synchronized
-    private fun udpFrameLost() {
-        if (refreshing) return // the encoder heals the picture by itself
+    private fun udpFrameLost() = synchronized(payloadLock) {
+        if (refreshing) return
         Log.w(StreamMetrics.TAG, "udp: frame lost, waiting for a key frame")
         frameQueue.removeIf { it.kind == 1 }
         awaitingKey = true
@@ -325,9 +317,7 @@ class ScreenSocket(
         if (dead != null && dead !== ws) return
         open = false
         ws = null
-        // Lost on the LAN address: the next try goes the link's way (the phone may have left).
         streamHost = null
-        // The PC offers UDP again on the next socket.
         udp?.stop()
         udp = null
         val now = SystemClock.elapsedRealtime()
@@ -349,7 +339,6 @@ class ScreenSocket(
             connect()
         }
     }
-
     private fun decoderLoop() {
         while (running) {
             val f = try {
@@ -374,26 +363,25 @@ class ScreenSocket(
 
     /** A sound packet over UDP: only the current capture's (an older one's can still be in the air). */
     @Synchronized
-    private fun onUdpAudio(gen: Int, pkt: ByteArray) {
+    private fun onUdpAudio(gen: Int, pkt: ByteArray) = synchronized(payloadLock) {
         if (!running || gen != audioGen || pkt[0].toInt() != 9) return
         var pts = 0L
         for (i in 1..8) pts = (pts shl 8) or (pkt[i].toLong() and 0xFF)
         audioPacket(pts, pkt)
     }
 
-    /** Each datagram repeats the last packets, and both paths can carry one: each plays once, in order. */
     private fun audioPacket(pts: Long, pkt: ByteArray) {
         if (pts <= audioLastPts) return
         audioLastPts = pts
         audio?.packet(pts, pkt.copyOfRange(9, pkt.size))
     }
 
-    /** The PC stopped sending its sound: let the phone's audio output go. */
     fun audioOff() {
-        audio?.stop()
-        audio = null
+        synchronized(lifecycleLock) {
+            audio?.stop()
+            audio = null
+        }
     }
-
     fun sendQuality(bitrateBps: Long, adaptive: Boolean) {
         if (!open) return
         ws?.send(
@@ -425,20 +413,22 @@ class ScreenSocket(
 
     @Synchronized
     override fun stop() {
-        if (!running) return
-        running = false
-        open = false
-        reconnectJob?.cancel()
-        reconnectJob = null
-        scope.cancel()
-        ws?.close(1000, null)
-        ws = null
-        udp?.stop()
-        udp = null
-        frameQueue.clear()
-        decoderThread.interrupt()
-        decoder.stop()
-        audioOff()
-        SecondScreen.updateStats(null)
+        synchronized(lifecycleLock) {
+            if (!running) return
+            running = false
+            open = false
+            reconnectJob?.cancel()
+            reconnectJob = null
+            scope.cancel()
+            ws?.close(1000, null)
+            ws = null
+            udp?.stop()
+            udp = null
+            frameQueue.clear()
+            decoderThread.interrupt()
+            decoder.stop()
+            audioOff()
+            SecondScreen.updateStats(null)
+        }
     }
 }

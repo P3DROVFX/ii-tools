@@ -45,7 +45,7 @@ class ScreenUdp(
         private const val TAG = 16
         private const val HELLO_MS = 500L
         /** A frame still incomplete this long after a later one completed is lost. */
-        private const val LOSS_WAIT_MS = 15L
+        private const val LOSS_WAIT_MS = 50L
     }
 
     private val keySpec = SecretKeySpec(key, "AES")
@@ -53,9 +53,15 @@ class ScreenUdp(
     private val socket = DatagramSocket().apply {
         soTimeout = 5
         receiveBufferSize = 4 shl 20
+        // DSCP AF41: hints Wi-Fi WMM to prioritize video packets in AC_VI.
+        runCatching { trafficClass = 0x88 }
     }
     @Volatile private var running = true
     private var helloCounter = 0L
+
+    // Scratch buffers owned exclusively by receiveLoop() to avoid per-packet GC allocations.
+    private val rxNonce = ByteArray(12)
+    private val plainScratch = ByteArray(2048)
 
     private class Block(val k: Int, val m: Int) {
         val shards = arrayOfNulls<ByteArray>(k + m)
@@ -138,6 +144,17 @@ class ScreenUdp(
     private fun nonce(direction: Int, counter: Long): ByteArray =
         ByteBuffer.allocate(12).putInt(direction).putLong(counter).array()
 
+    private fun fillRxNonce(direction: Int, counter: Long): ByteArray {
+        rxNonce[0] = (direction shr 24).toByte()
+        rxNonce[1] = (direction shr 16).toByte()
+        rxNonce[2] = (direction shr 8).toByte()
+        rxNonce[3] = direction.toByte()
+        for (i in 0..7) {
+            rxNonce[4 + i] = (counter shr (56 - i * 8)).toByte()
+        }
+        return rxNonce
+    }
+
     private fun receiveLoop() {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         val buf = ByteArray(2048)
@@ -173,14 +190,21 @@ class ScreenUdp(
             counted(counter)
             val n0 = next
             if (n0 != null && seq - n0 < 0) continue // a frame already shown or given up
-            val plain = try {
-                cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, nonce(0, counter)))
+	    val plainLen = try {
+                cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, fillRxNonce(0, counter)))
                 cipher.updateAAD(buf, 0, HEADER)
-                cipher.doFinal(buf, HEADER, n - HEADER)
+                cipher.doFinal(buf, HEADER, n - HEADER, plainScratch, 0)
             } catch (_: Exception) {
                 continue // not ours, or damaged
             }
+            val plain = plainScratch.copyOf(plainLen)
             if (next == null) next = seq
+            if (frames.size > 32) {
+                val cutoff = seq - 16
+                frames.keys.removeIf { it - cutoff < 0 }
+                val curNext = next
+                if (curNext != null && curNext - cutoff < 0) next = cutoff
+            }
             val asm = frames.getOrPut(seq) { Asm(len, blocks) }
             if (asm.complete || asm.blocks.size != blocks) {
                 flush()
@@ -212,7 +236,7 @@ class ScreenUdp(
     private fun audio(cipher: Cipher, buf: ByteArray, n: Int) {
         val counter = ByteBuffer.wrap(buf, 0, n).getLong(2)
         val plain = try {
-            cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, nonce(0, counter)))
+            cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, fillRxNonce(0, counter)))
             cipher.updateAAD(buf, 0, AUDIO_HEADER)
             cipher.doFinal(buf, AUDIO_HEADER, n - AUDIO_HEADER)
         } catch (_: Exception) {

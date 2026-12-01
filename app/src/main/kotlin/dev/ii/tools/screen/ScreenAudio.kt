@@ -20,21 +20,23 @@ import kotlin.math.roundToInt
  * re-opens the decoder from the last OpusHead if the codec fails.
  */
 class ScreenAudio {
-    private companion object {
-        const val RATE = 48_000
-        const val FRAME_BYTES = 4 // 16-bit stereo
-        const val FRAME_MS = 10
-        const val FRAME_US = 10_000L
-        const val FRAME_SAMPLES = RATE / 100
-        const val MIN_TARGET_MS = 40
-        const val MAX_TARGET_MS = 200
-        const val MARGIN_MS = 35.0
-        const val SKIP_SLACK_MS = 30
-        const val TRACK_BUFFER_MS = 400
-        const val MAX_CONCEAL_FRAMES = 20
-        const val UNDERRUN_BOOST_MS = 25.0
-    }
+	private companion object {
+        	// Keep these 5 framing constants unchanged (must match screen.rs 10 ms Opus packets)
+        	const val RATE = 48_000
+        	const val FRAME_BYTES = 4 // 16-bit stereo
+        	const val FRAME_MS = 10
+        	const val FRAME_US = 10_000L
+        	const val FRAME_SAMPLES = RATE / 100
 
+		const val MIN_TARGET_MS = 60
+         	const val MAX_TARGET_MS = 250
+  	        const val MARGIN_MS = 45.0
+                const val SKIP_SLACK_MS = 80
+        	const val TRACK_BUFFER_MS = 500
+     		const val MAX_CONCEAL_FRAMES = 25
+ 	        const val UNDERRUN_BOOST_MS = 35.0
+
+    }
     private class Packet(val config: Boolean, val pts: Long, val arrivedNs: Long, val data: ByteArray)
 
     @Volatile private var running = true
@@ -119,10 +121,10 @@ class ScreenAudio {
         drain()
         checkUnderrun()
 
-        val t = track
+	val t = track
         val trackMs = if (t != null) (bufferedFrames(t) * 1000L / RATE).toInt() else 0
         val totalMs = trackMs + queue.size * FRAME_MS + FRAME_MS
-        if (totalMs > targetMs + SKIP_SLACK_MS) catchingUp = true
+        if (playing && totalMs > targetMs + SKIP_SLACK_MS) catchingUp = true
         if (catchingUp && totalMs <= targetMs) catchingUp = false
 
         if (catchingUp) {
@@ -162,7 +164,7 @@ class ScreenAudio {
             stablePackets = 0
             if (underrunBoostMs > 0.0) {
                 // Back down within a few seconds once the Wi-Fi calms: the boost is latency.
-                underrunBoostMs = (underrunBoostMs - 8.0).coerceAtLeast(0.0)
+                underrunBoostMs = (underrunBoostMs - 2.0).coerceAtLeast(0.0)
                 updateTarget()
             }
         }
@@ -251,14 +253,14 @@ class ScreenAudio {
             start()
         }
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(maxOf(min, ms(TRACK_BUFFER_MS) * FRAME_BYTES))
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        written = 0L
+	track = AudioTrack.Builder()
+         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+         .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+         .setBufferSizeInBytes(maxOf(min, ms(TRACK_BUFFER_MS) * FRAME_BYTES))
+         .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+         .setTransferMode(AudioTrack.MODE_STREAM)
+         .build()
+	written = 0L
         playing = false
         catchingUp = false
         lastPts = -1L

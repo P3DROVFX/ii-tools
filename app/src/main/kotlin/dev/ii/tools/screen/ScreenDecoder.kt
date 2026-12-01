@@ -27,12 +27,10 @@ class ScreenDecoder(
     private val width: Int,
     private val height: Int,
     private val surface: Surface,
-    /** Told the moment each frame is decoded (latency, stalls). */
     private val metrics: StreamMetrics? = null,
-    /** The codec to start with; a config of the other kind switches (kind 0 H.264, 10 HEVC). */
     private var mime: String = MediaFormat.MIMETYPE_VIDEO_AVC,
-    /** Smooth frame pacing ([StreamMetrics.paceAt]) instead of each frame at once. */
     private val smooth: () -> Boolean = { false },
+    private val backlog: () -> Int = { 0 },
     private val onError: () -> Unit,
 ) {
     companion object {
@@ -96,7 +94,15 @@ class ScreenDecoder(
 
     /** Returns true if the packet was handled (or timed out), false if woken to recreate the codec. */
     private fun queuePacket(kind: Int, pts: Long, bytes: ByteArray, off: Int, len: Int): Boolean {
-        val idx = inputs.poll(1, TimeUnit.SECONDS) ?: return true
+        val isCritical = kind == 0 || kind == KIND_HEVC_CONFIG || kind == 2
+        val idx = inputs.poll(if (isCritical) 2500 else 1000, TimeUnit.MILLISECONDS)
+        if (idx == null) {
+            if (isCritical && !closed) {
+                synchronized(this) { needsRecreate = true }
+                return false
+            }
+            return true
+        }
         if (idx == WAKE_SENTINEL) return false
         if (closed) return true
         val c = synchronized(this) { codec } ?: return false
@@ -168,7 +174,7 @@ class ScreenDecoder(
             val actualName = c.name
             val isQualcomm = actualName.contains("qti", ignoreCase = true) || actualName.contains("qcom", ignoreCase = true)
             Log.i(StreamMetrics.TAG, "decoder $actualName for $mime (tier=$codecTier)")
-            val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+	    val format = MediaFormat.createVideoFormat(mime, width, height).apply {
                 if (codecTier == TIER_LOW_LATENCY_HW) {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && supportsLowLatency(actualName, mime)) {
                         setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -176,10 +182,13 @@ class ScreenDecoder(
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     // Short.MAX_VALUE operating rate tells Qualcomm to decode as fast as possible,
                     // but Exynos's Codec2 driver treats it as 32767 fps and fails with NO_MEMORY.
+                    val isExynos = actualName.contains("exynos", ignoreCase = true)
                     if (isQualcomm) {
                         setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
                         setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
                         setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+                    } else if (!isExynos) {
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, 240)
                     }
                 }
             }
@@ -196,15 +205,20 @@ class ScreenDecoder(
                     // reports the pts, not when the frame was shown).
                     val now = System.nanoTime()
                     metrics?.decoded(info.presentationTimeUs, now)
+                    // Skip painting intermediate frames when newer frames are already queued,
+                    // while still decoding them so subsequent P-frame references stay intact.
+                    val stale = backlog() > 1
                     // Paced: the screen shows it at the refresh nearest that time (up to a second
                     // ahead is allowed); at once, it goes to the next refresh.
-                    val at = if (smooth()) metrics?.paceAt(info.presentationTimeUs, now) else null
+                    val at = if (!stale && smooth()) metrics?.paceAt(info.presentationTimeUs, now) else null
                     runCatching {
-                        if (at != null && at > now + 1_000_000L) codec.releaseOutputBuffer(index, at)
-                        else codec.releaseOutputBuffer(index, true)
+                        when {
+                            stale -> codec.releaseOutputBuffer(index, false)
+                            at != null && at > now + 1_000_000L -> codec.releaseOutputBuffer(index, at)
+                            else -> codec.releaseOutputBuffer(index, true)
+                        }
                     }
                 }
-
                 override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
                     AppLog.w("SecondScreen", "decoder ${codec.name} error (tier=$codecTier decoded=$decodedAny): ${e.diagnosticInfo}")
                     val fallback = synchronized(this@ScreenDecoder) {
