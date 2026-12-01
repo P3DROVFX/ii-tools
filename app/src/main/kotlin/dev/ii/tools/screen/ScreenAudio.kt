@@ -26,13 +26,13 @@ class ScreenAudio {
         	const val FRAME_MS = 10
         	const val FRAME_US = 10_000L
         	const val FRAME_SAMPLES = RATE / 100
-		const val MIN_TARGET_MS = 60
-         	const val MAX_TARGET_MS = 250
-  	        const val MARGIN_MS = 45.0
-                const val SKIP_SLACK_MS = 80
+        	const val MIN_TARGET_MS = 60
+        	const val MAX_TARGET_MS = 250
+        	const val MARGIN_MS = 45.0
+        	const val SKIP_SLACK_MS = 80
         	const val TRACK_BUFFER_MS = 500
-     		const val MAX_CONCEAL_FRAMES = 25
- 	        const val UNDERRUN_BOOST_MS = 35.0
+        	const val MAX_CONCEAL_FRAMES = 25
+        	const val UNDERRUN_BOOST_MS = 35.0
 
     }
     private class Packet(val config: Boolean, val pts: Long, val arrivedNs: Long, val data: ByteArray)
