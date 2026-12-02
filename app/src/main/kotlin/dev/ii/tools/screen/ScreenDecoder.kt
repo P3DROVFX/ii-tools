@@ -45,6 +45,9 @@ class ScreenDecoder(
 
     @Volatile private var closed = false
     @Volatile private var decodedAny = false
+    @Volatile private var lastOutputNs = 0L
+    val hasDecoded: Boolean get() = decodedAny
+    val lastDecodedAtNs: Long get() = lastOutputNs
     private var codec: MediaCodec? = null
     private var configured = false
     private var lastConfig: ByteArray? = null
@@ -70,7 +73,12 @@ class ScreenDecoder(
                 mime = want
                 tier = TIER_LOW_LATENCY_HW
                 decodedAny = false
+                lastOutputNs = 0L
             }
+        } else if (!configured && lastConfig == null) {
+            // Never instantiate a default H.264 decoder before the codec config arrives:
+            // if an HEVC config was dropped or reordered, feeding HEVC frames to AVC stalls it.
+            return
         }
 
         // Loop at most twice: if an async onError wakes inputs.poll() via WAKE_SENTINEL,
@@ -96,7 +104,15 @@ class ScreenDecoder(
 
     /** Returns true if the packet was handled (or timed out), false if woken to recreate the codec. */
     private fun queuePacket(kind: Int, pts: Long, bytes: ByteArray, off: Int, len: Int): Boolean {
-        val idx = inputs.poll(1, TimeUnit.SECONDS) ?: return true
+        val isCritical = kind == 0 || kind == KIND_HEVC_CONFIG || kind == 2
+        val idx = inputs.poll(if (isCritical) 2500L else 1000L, TimeUnit.MILLISECONDS)
+        if (idx == null) {
+            if (isCritical && !closed) {
+                synchronized(this) { needsRecreate = true }
+                return false
+            }
+            return true
+        }
         if (idx == WAKE_SENTINEL) return false
         if (closed) return true
         val c = synchronized(this) { codec } ?: return false
@@ -195,6 +211,7 @@ class ScreenDecoder(
                     // Decoded: the last exact time on this side (the QTI decoder's render callback
                     // reports the pts, not when the frame was shown).
                     val now = System.nanoTime()
+                    lastOutputNs = now
                     metrics?.decoded(info.presentationTimeUs, now)
                     // Paced: the screen shows it at the refresh nearest that time (up to a second
                     // ahead is allowed); at once, it goes to the next refresh.
