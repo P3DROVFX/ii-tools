@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.1
+
+- **Fix Wi-Fi Mirror & Extend freezes:** resolves an `awaitingKey` deadlock with intra-refresh
+  encoders (`hevc_nvenc` / `x264`), prevents `ScreenDecoder` from initializing AVC before codec
+  config arrives, recreates the decoder on critical-frame timeouts, handles initial UDP
+  reordering and packet-error isolation, and adds a watchdog for forced IDR and instant
+  UDP → WebSocket fallback when UDP stalls.
+- **Smoother adaptive PC audio:** guards `catchingUp` with `playing` so pre-buffering never
+  drops packets, raises the adaptive ceiling to 400 ms (keeping the 40 ms floor for LAN
+  lip-sync), and slows `underrunBoostMs` decay to eliminate stutter loops on Tailscale /
+  high-jitter Wi-Fi.
+- **Android 16 OEM notification guards (issue #6):** wraps `Notification.ProgressStyle`,
+  `setShortCriticalText`, and `setRequestPromotedOngoing` in `PcLive` and `AppUpdate` with
+  automatic fallback to standard progress notifications on ROMs that omit Live Update APIs.
+- **Home PC Volume card UI:** adds inner padding to the clickable header row so `PC VOLUME` is
+  no longer clipped by the corner radius.
+
 ## 1.6.0
 
 - **Vitals (contributed by @Scrimas):** shares the phone's Health Connect data (steps, heart
