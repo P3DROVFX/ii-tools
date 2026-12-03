@@ -910,7 +910,10 @@ private fun AudioCard(onOpen: (Dest) -> Unit) {
     var sheet by remember { mutableIntStateOf(-1) }
     ExpressiveCard(Layer.pane, cs.onSurface) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpen(Dest.AUDIO) }, verticalAlignment = Alignment.Bottom) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onOpen(Dest.AUDIO) }.padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 Column(Modifier.weight(1f)) {
                     Caption(stringResource(R.string.home_pc_volume), color = cs.onSurfaceVariant)
                     Row(verticalAlignment = Alignment.Bottom) {
