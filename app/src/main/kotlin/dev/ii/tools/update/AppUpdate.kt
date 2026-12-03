@@ -13,6 +13,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import dev.ii.tools.R
 import dev.ii.tools.UpdateActivity
@@ -427,14 +428,10 @@ object AppUpdate {
                     .setContentText(app.getString(R.string.update_downloading, p))
                     .setContentIntent(openPage)
                     .setOngoing(true)
-                if (Build.VERSION.SDK_INT >= 36) {
-                    b.setStyle(Notification.ProgressStyle().setStyledByProgress(true).setProgress(p))
-                        .setShortCriticalText("$p%")
-                    @Suppress("NewApi")
-                    runCatching { b.setRequestPromotedOngoing(true) }
-                } else {
+                if (Build.VERSION.SDK_INT < 36 || !Api36.applyProgress(b, p)) {
                     b.setProgress(100, p, false)
                 }
+                if (Build.VERSION.SDK_INT >= 36) Api36.promoteOngoing(b)
             }
         }
         runCatching { app.getSystemService(NotificationManager::class.java)?.notify(DL_NOTIF_ID, b.build()) }
@@ -547,4 +544,22 @@ object AppUpdate {
         }
         info.versionName.orEmpty()
     }.getOrDefault("")
+
+    @RequiresApi(36)
+    private object Api36 {
+        // Some OEM Android 16 ROMs (e.g. vivo/iQOO) omit Live Update APIs from framework.jar:
+        // guard every call so we fall back to a standard progress bar instead of crashing.
+        fun applyProgress(b: Notification.Builder, progress: Int): Boolean {
+            val ok = runCatching {
+                b.setStyle(Notification.ProgressStyle().setStyledByProgress(true).setProgress(progress))
+            }.isSuccess
+            if (ok) runCatching { b.setShortCriticalText("$progress%") }
+            return ok
+        }
+
+        @android.annotation.SuppressLint("NewApi")
+        fun promoteOngoing(b: Notification.Builder) {
+            runCatching { b.setRequestPromotedOngoing(true) }
+        }
+    }
 }

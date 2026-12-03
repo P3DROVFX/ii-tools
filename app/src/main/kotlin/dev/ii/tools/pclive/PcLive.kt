@@ -203,9 +203,7 @@ object PcLive {
         }
         if (kind == "progress") {
             val p = item.optInt("progress", -1)
-            if (Build.VERSION.SDK_INT >= 36) {
-                Api36.applyProgress(b, p)
-            } else {
+            if (Build.VERSION.SDK_INT < 36 || !Api36.applyProgress(b, p)) {
                 b.setProgress(100, p.coerceAtLeast(0), p < 0)
             }
         }
@@ -225,11 +223,16 @@ object PcLive {
 
     @RequiresApi(36)
     private object Api36 {
-        fun applyProgress(b: Notification.Builder, progress: Int) {
-            b.setStyle(Notification.ProgressStyle().setStyledByProgress(true).apply {
-                if (progress >= 0) setProgress(progress) else setProgressIndeterminate(true)
-            })
-            if (progress >= 0) b.setShortCriticalText("$progress%")
+        // Some OEM Android 16 ROMs (e.g. vivo/iQOO) omit Live Update APIs from framework.jar:
+        // guard every call so we fall back to a standard progress notification instead of crashing.
+        fun applyProgress(b: Notification.Builder, progress: Int): Boolean {
+            val ok = runCatching {
+                b.setStyle(Notification.ProgressStyle().setStyledByProgress(true).apply {
+                    if (progress >= 0) setProgress(progress) else setProgressIndeterminate(true)
+                })
+            }.isSuccess
+            if (ok && progress >= 0) runCatching { b.setShortCriticalText("$progress%") }
+            return ok
         }
 
         @android.annotation.SuppressLint("NewApi")
