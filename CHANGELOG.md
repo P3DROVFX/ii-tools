@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.2
+
+- **ii link over USB:** with the phone on a USB cable and USB debugging allowed, the shell's
+  `IiLinkUsbService` runs `adb reverse` of the link's port and nudges the app (`UsbNudge`,
+  guarded by `DUMP`), which connects to `127.0.0.1` with the same TLS pinning. The cable's
+  state comes from the sticky `USB_STATE` broadcast; on a cable loopback is tried first,
+  pairing included (a QR code may carry no address), and never stored as the PC's address.
+  The PC mounts the phone's storage through `adb forward`. Status: *Connected over USB*.
+- **Stays connected while asleep:** the PC pings the phone every 60 s too, since a sleeping
+  phone's OkHttp ping timer stalls and the helper dropped sockets silent for 200 s.
+- **Instant reconnect when the PC is up:** `PcBeacon` listens for the helper's `iilink!`
+  announce (at its start and after a resume) and retries that PC at once, dropping a dead
+  socket left by a PC that lost power.
+- **Media crash fix:** `PhoneMedia` and `WidgetMedia` guard their binder reads, so a
+  `system_server` death (`DeadSystemRuntimeException`) in a session callback no longer
+  crashes the app.
+
 ## 1.6.1
 
 - **Fix Wi-Fi Mirror & Extend freezes:** resolves an `awaitingKey` deadlock with intra-refresh
