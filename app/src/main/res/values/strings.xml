@@ -506,6 +506,7 @@
     <string name="home_ram_of">RAM of %1$s</string>
     <string name="home_paired_pc">Paired PC</string>
     <string name="status_online_tailnet">Connected via Tailscale</string>
+    <string name="status_online_usb">Connected over USB</string>
     <string name="tailnet_connect">Connect over Tailscale</string>
     <string name="tailnet_connecting">Turning Tailscale on…</string>
     <string name="tailnet_install">Get Tailscale</string>

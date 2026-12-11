@@ -411,6 +411,7 @@ object LinkHub {
         selected.value = links.value.firstOrNull { it.key == saved } ?: links.value.firstOrNull()
         scope.launch { Look.select(app, selectedKey()) }
         watchNetwork()
+        UsbLink.watch(app) { onUsbChanged() }
         watchScreen()
         // Any start of the process (the notification listener binding at boot included)
         // brings the link up when the user wants it kept.
@@ -711,6 +712,26 @@ object LinkHub {
         ensureSession(link)
     }
 
+    /**
+     * The shell set `adb reverse` over the USB cable ([UsbNudge]): every PC not connected
+     * tries again now (the one at the other end of the cable answers on loopback). A link
+     * already up elsewhere stays where it is.
+     */
+    fun onUsbUp() {
+        if (!::app.isInitialized) return
+        networkEpoch.value++
+        links.value.forEach { link ->
+            if (link.socket != null) return@forEach
+            link.quietUntil = 0L
+            ensureSession(link)
+        }
+    }
+
+    /** The cable came or went: a session waiting for a network may have a road now. */
+    private fun onUsbChanged() {
+        if (UsbLink.isUp()) onUsbUp() else networkEpoch.value++
+    }
+
     /** Try the controlled PC again now, skipping whatever backoff is running. */
     fun retry() {
         val link = sel ?: return
@@ -819,7 +840,8 @@ object LinkHub {
     }
 
     private suspend fun runPairing(link: PcLink, uri: PairingUri) {
-        if (!hasNetworkPermission(app)) {
+        // Loopback (the USB cable) needs no local-network permission.
+        if (!hasNetworkPermission(app) && !UsbLink.isUp()) {
             pendingPairing = uri
             link.status.value = LinkStatus.Offline(LinkProblem.NO_PERMISSION)
             return
@@ -832,7 +854,13 @@ object LinkHub {
             .put("name", deviceName())
             .put("model", Build.MODEL)
         val tried = mutableListOf<Session>()
-        for (host in uri.hosts) {
+        // A USB cable needs no network: the QR code may even carry no address at all.
+        val hosts = when {
+            !UsbLink.isUp() -> uri.hosts
+            !hasNetworkPermission(app) -> listOf(UsbLink.HOST)
+            else -> listOf(UsbLink.HOST) + uri.hosts.filter { it != UsbLink.HOST }
+        }
+        for (host in hosts) {
             val s = open(client, host, uri.port, link)
             tried += s
             s.ws.send(hello.toString())
@@ -844,7 +872,7 @@ object LinkHub {
                         id = reply.getString("id"),
                         token = reply.getString("token"),
                         fingerprint = uri.fingerprint,
-                        hosts = (listOf(host) + uri.hosts.filter { it != host }).filter { !Tailnet.isTailnet(it) },
+                        hosts = (listOf(host) + uri.hosts.filter { it != host }).filter { !Tailnet.isTailnet(it) && !UsbLink.isUsb(it) },
                         port = uri.port,
                         name = reply.optString("name").ifEmpty { uri.pcName },
                         tailnet = uri.hosts.filter { Tailnet.isTailnet(it) },
@@ -878,7 +906,7 @@ object LinkHub {
                 }
             }
         }
-        link.status.value = LinkStatus.Offline(LinkProblem.UNREACHABLE, failure(tried, uri.hosts, uri.port))
+        link.status.value = LinkStatus.Offline(LinkProblem.UNREACHABLE, failure(tried, hosts, uri.port))
     }
 
     // ── Session ───────────────────────────────────────────────────────────
@@ -890,7 +918,7 @@ object LinkHub {
         while (currentCoroutineContext().isActive) {
             val pc = link.pc.value ?: return
             if (link !in links.value) return
-            if (!hasNetworkPermission(app)) {
+            if (!hasNetworkPermission(app) && !UsbLink.isUp()) {
                 link.status.value = LinkStatus.Offline(LinkProblem.NO_PERMISSION)
                 return
             }
@@ -953,6 +981,7 @@ object LinkHub {
      * may find it), its tailnet (up, or brought up on its own), a loopback or public address.
      */
     private fun reachableFromHere(pc: PairedPc): Boolean {
+        if (UsbLink.isUp()) return true
         if (pc.hosts.any { !isPrivateAddr(it) }) return true
         return runCatching {
             if (pc.tailnet.isNotEmpty() && (Tailnet.isUp(app) || (Tailnet.auto(app) && Tailnet.installed(app)))) return@runCatching true
@@ -1044,7 +1073,7 @@ object LinkHub {
         val client = clientFor(pc.fingerprint)
         val auth = JSONObject().put("t", "auth").put("id", pc.id).put("token", pc.token).toString()
         val tried = mutableListOf<Session>()
-        val hosts = candidates(pc)
+        val hosts = candidates(pc).let { all -> if (hasNetworkPermission(app)) all else all.filter(UsbLink::isUsb) }
         for (host in hosts) {
             val s = open(client, host, pc.port, link)
             tried += s
@@ -1149,7 +1178,14 @@ object LinkHub {
     private fun candidates(pc: PairedPc): List<String> = runCatching {
         if (pc.tailnet.isEmpty() || !Tailnet.isUp(app)) pc.hosts
         else if (Tailnet.onLanOf(app, pc.hosts)) pc.hosts + pc.tailnet else pc.tailnet + pc.hosts
-    }.getOrDefault(pc.hosts)
+    }.getOrDefault(pc.hosts).let { hosts ->
+        // On a USB cable, loopback first: a PC without the reverse refuses it at once, and
+        // one at the other end of the cable answers with no network and no Wi-Fi jitter.
+        if (UsbLink.isUp()) listOf(UsbLink.HOST) + hosts.filter { it != UsbLink.HOST } else hosts
+    }
+
+    /** The link to the controlled PC goes over the USB cable right now. */
+    fun viaUsb(): Boolean = UsbLink.isUsb((status.value as? LinkStatus.Online)?.host)
 
     /** The link to the controlled PC goes over Tailscale right now. */
     fun viaTailnet(): Boolean = Tailnet.isTailnet((status.value as? LinkStatus.Online)?.host)
@@ -1219,7 +1255,7 @@ object LinkHub {
     }
 
     private fun remember(link: PcLink, host: String) {
-        if (Tailnet.isTailnet(host)) return
+        if (Tailnet.isTailnet(host) || UsbLink.isUsb(host)) return
         val pc = link.pc.value ?: return
         link.pc.value = pc.copy(hosts = listOf(host) + pc.hosts.filter { it != host })
         LinkPrefs.save(app, links.value.mapNotNull { it.pc.value })

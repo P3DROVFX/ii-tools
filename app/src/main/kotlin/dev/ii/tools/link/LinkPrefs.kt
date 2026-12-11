@@ -21,7 +21,8 @@ data class PairingUri(
             val port = uri.getQueryParameter("p")?.toIntOrNull() ?: return null
             val fp = uri.getQueryParameter("fp")?.lowercase() ?: return null
             val secret = uri.getQueryParameter("s") ?: return null
-            if (hosts.isEmpty() || fp.length != 64 || port !in 1..65535) return null
+            // No address is fine: a PC with no network still pairs over a USB cable.
+            if (fp.length != 64 || port !in 1..65535) return null
             return PairingUri(hosts, port, fp, secret, uri.getQueryParameter("n").orEmpty())
         }
 

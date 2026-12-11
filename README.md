@@ -45,7 +45,7 @@ routines, presets, a small touchpad, the slide clicker, the deck's first keys an
 
 **You need:** an Android 12+ phone (`minSdk 31`), and a PC running the
 [ii-p3drovfx](https://github.com/P3DROVFX/ii-p3drovfx) shell (`dev` branch) with its *Settings → ii tools* page,
-on the same network as the phone (or both on Tailscale). Google Play services are only
+on the same network as the phone (or both on Tailscale, or a USB cable with USB debugging). Google Play services are only
 used by the QR scanner button; without them, scan the code with the camera app.
 
 1. **Download** `ii-tools-<version>.apk` from the [latest release](https://github.com/P3DROVFX/ii-tools/releases/latest)
@@ -137,6 +137,12 @@ The full contract is the shell's `scripts/iiLink/PROTOCOL.md`.
   Tailscale app's VPN on (its `CONNECT_VPN` broadcast) and retries, and *Tailscale away
   from home* (Settings, and the away home) does it by itself, turning it off again back
   home. The status says *Connected via Tailscale*. Wake-on-LAN cannot cross networks.
+- **USB cable (no network):** plug the phone into the PC with USB debugging on and allowed
+  for that PC. The shell (*Settings → ii tools → USB cable*, on by default) runs
+  `adb reverse` of the link's port and nudges the app (`UsbNudge`), which then connects to
+  `127.0.0.1` with the same TLS pinning. On a cable the app tries loopback first, pairing
+  included, so a PC and a phone with no network at all still link. The status says
+  *Connected over USB*. Unplugged, the link falls back to the LAN or Tailscale.
 - **Linking PCs:** with two PCs paired and connected, *Link A and B* in the PC list
   introduces them once (a one-time secret from one, handed by the phone to the other).
   From then on the two shells talk directly, phone or not, and what you copy on one

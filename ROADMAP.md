@@ -99,6 +99,11 @@ vivo e arquivos sem depender do KDE Connect.
 - **Contrato de fio:** `iilink/1`. Mudança incompatível vira `iilink/2`, como o `iilive1:`.
 - **Rotas:** LAN (descoberta por broadcast UDP na porta do link), USB (`adb reverse`),
   Tailscale (o shell já tem `TailscaleService`).
+  > **USB feito (2026-12-11):** `IiLinkUsbService` no shell (`udevadm monitor` só com o
+  > helper rodando; adb só quando há interface ADB no sysfs) faz `adb reverse` da porta do
+  > link e cutuca o app (`UsbNudge`); o app tenta `127.0.0.1` primeiro no cabo, pareamento
+  > incluído, sem rede nenhuma. Arquivos (sshfs) via `adb forward`. Testado no S23 com o
+  > Wi-Fi desligado: reconexão pelo cabo em ~2 s.
 
 ### 0.2 Helper e `IiLinkService` no shell · **M**
 
