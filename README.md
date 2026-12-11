@@ -149,9 +149,11 @@ The full contract is the shell's `scripts/iiLink/PROTOCOL.md`.
 - **Lifetime:** the link stays open in the background (*Stay connected*, on by default),
   so the PC can reach the phone at any time; it needs the app let off battery
   optimisation (a guided step), or Doze cuts it. A silent `connectedDevice` foreground
-  service keeps the process from the low-memory killer while it is on. A ping a minute;
-  away from the PC it retries every few minutes on Wi-Fi, not at all on mobile data with
-  no tailnet (the next network change tries again), and at once when the network changes.
+  service keeps the process from the low-memory killer while it is on. A ping a minute
+  each way (the PC's wakes a sleeping phone, whose own timer stalls); away from the PC it
+  retries every few minutes on Wi-Fi, not at all on mobile data with no tailnet (the next
+  network change tries again), and at once when the network changes or the PC announces
+  it is up (`iilink!` on the link's UDP port, at the helper's start and after a resume).
   Turned off, the link is open only while the app is in front (plus 30 s) or for a burst
   of notifications. If the PC's address changed, the app finds it again with a UDP
   broadcast on the link's port.

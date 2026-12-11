@@ -164,6 +164,8 @@ internal class PcLink(pc: PairedPc?) {
     @Volatile var lastFailure: LinkFailure? = null
     /** After the PC could not be reached for a burst: no new attempt before this. */
     @Volatile var quietUntil = 0L
+    /** When the socket came up (elapsedRealtime), to tell a stale one from a fresh one. */
+    @Volatile var upAt = 0L
     val pending = ConcurrentHashMap<Int, CompletableDeferred<String?>>()
     /** Uploads waiting for the lane token the PC answers their header with ([FileLane]). */
     val lanes = ConcurrentHashMap<Int, CompletableDeferred<String>>()
@@ -388,8 +390,9 @@ object LinkHub {
         Http.base.newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
-            // Kept open in the background now: a ping a minute is enough for the PC to
-            // notice a phone gone (it drops a socket silent for 200 s) and cheap on battery.
+            // Kept open in the background now: a ping a minute is cheap on battery. Asleep,
+            // this timer stalls (it counts awake time), so the PC pings too and keeps the
+            // socket alive past its 200 s silence limit.
             .pingInterval(60, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .socketFactory(NoDelaySockets)
@@ -685,6 +688,27 @@ object LinkHub {
             if (link.session?.isActive != true) retry()
         }
         return sent
+    }
+
+    /** The ports the paired PCs announce themselves on ([PcBeacon]). */
+    fun beaconPorts(): Set<Int> = links.value.mapNotNull { it.pc.value?.port }.toSet()
+
+    /**
+     * A paired PC just said it is up (its helper started, or it resumed): a link waiting
+     * out its backoff tries now instead of minutes later.
+     */
+    fun onPcUp(fingerprint: String) {
+        val link = links.value.firstOrNull { it.key == fingerprint } ?: return
+        // The PC announces only to phones it has no socket from: one here is dead (the PC
+        // lost power or its helper restarted without closing it). Unless it is brand new
+        // and crossed the announcement on the way.
+        link.socket?.let { ws ->
+            if (android.os.SystemClock.elapsedRealtime() - link.upAt < 10_000) return
+            ws.cancel()
+        }
+        link.quietUntil = 0L
+        networkEpoch.value++
+        ensureSession(link)
     }
 
     /** Try the controlled PC again now, skipping whatever backoff is running. */
@@ -1030,6 +1054,7 @@ object LinkHub {
                 "authOk" -> {
                     if (host != pc.hosts.firstOrNull()) remember(link, host)
                     val upAt = android.os.SystemClock.elapsedRealtime()
+                    link.upAt = upAt
                     LinkStats.connected(pc.name.ifEmpty { "PC" }, host)
                     link.unpairedByPc = false
                     link.socket = s.ws

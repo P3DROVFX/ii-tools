@@ -50,6 +50,7 @@ class LinkService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        PcBeacon.start()
         if (scope == null) {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { s ->
                 s.launch {
@@ -101,6 +102,7 @@ class LinkService : Service() {
     }
 
     override fun onDestroy() {
+        PcBeacon.stop()
         scope?.cancel()
         scope = null
         super.onDestroy()
