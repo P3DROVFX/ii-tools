@@ -387,6 +387,10 @@ The full contract is the shell's `scripts/iiLink/PROTOCOL.md`.
   for libinput: tap to click, two-finger scroll, three and four-finger gestures, your
   touchpad settings) and keyboard (any character, whatever the PC's layout). Touches carry
   their timing, so the PC replays them smoothly over a slow or jittery link such as Tailscale.
+  The shared keyboard panel (Touchpad, Mirror, and Extend) switches between **Text** (phone IME,
+  accents, dictation) and **PC** (dedicated layout with one-shot and held Ctrl/Alt/Shift/Super,
+  Esc, Tab, F1–F12, navigation, arrows, and up to four pinned shortcuts per PC), shrinking the
+  video/pad area above it so touch coordinates stay accurate.
 - **Phone files on the PC:** the PC's file manager opens the phone's storage (an SFTP
   server that runs only while the PC uses it, mounted with sshfs), as with KDE Connect.
   Needs *All files access*.

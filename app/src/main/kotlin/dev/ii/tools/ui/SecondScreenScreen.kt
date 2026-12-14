@@ -119,6 +119,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.ii.tools.R
 import dev.ii.tools.SecondScreenViewActivity
+import dev.ii.tools.input.PcKeySink
+import dev.ii.tools.input.PcKeyboardPrefs
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.link.LinkStatus
 import dev.ii.tools.screen.MirrorGestureAction
@@ -434,6 +436,7 @@ fun SecondScreenView(onDone: () -> Unit) {
     val pc by LinkHub.pc.collectAsStateWithLifecycle()
     val active by LinkHub.active.collectAsStateWithLifecycle()
     val workspaces by SecondScreen.workspaces.collectAsStateWithLifecycle()
+    val windows by SecondScreen.windows.collectAsStateWithLifecycle()
     val family by SecondScreen.family.collectAsStateWithLifecycle()
     val familyKnown by SecondScreen.familyKnown.collectAsStateWithLifecycle()
     val savedFamily by SecondScreen.savedFamily.collectAsStateWithLifecycle()
@@ -522,16 +525,22 @@ fun SecondScreenView(onDone: () -> Unit) {
     // Picture ids → the PC's finger ids (0–9), kept while the finger is down (Extend mode).
     val ids = remember { HashMap<PointerId, Int>() }
     val activeRecognizer = remember { arrayOfNulls<MirrorGestureRecognizer>(1) }
-    var keysRowOpen by remember { mutableStateOf(false) }
-    var typing by remember { mutableStateOf(false) }
+    var keyboardOpen by remember { mutableStateOf(false) }
     var flyout by remember { mutableStateOf(ToolFlyout.NONE) }
     var area by remember { mutableStateOf(IntSize.Zero) }
     var pictureSize by remember { mutableStateOf(IntSize.Zero) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    val mods = remember { mutableStateListOf<String>() }
-    val focus = remember { FocusRequester() }
-    val ime = LocalSoftwareKeyboardController.current
+    val screenSink = remember {
+        object : PcKeySink {
+            override fun sendText(text: String) {
+                stream[0]?.text(text)
+            }
+            override fun sendKey(key: String, mods: Collection<String>) {
+                stream[0]?.key(key, mods)
+            }
+        }
+    }
     var tabletPromptHandled by remember(r.token) { mutableStateOf(false) }
     var showTabletPrompt by remember(r.token) { mutableStateOf(false) }
     var floatWindowsChecked by remember(r.token) { mutableStateOf(true) }
@@ -637,28 +646,8 @@ fun SecondScreenView(onDone: () -> Unit) {
     BackHandler(enabled = !showTabletPrompt && flyout != ToolFlyout.NONE) {
         flyout = ToolFlyout.NONE
     }
-
-    LaunchedEffect(typing) {
-        if (typing) {
-            focus.requestFocus()
-            ime?.show()
-        } else {
-            ime?.hide()
-            focusManager.clearFocus()
-        }
-    }
-
-    // Keep [typing] in sync when the user dismisses the IME with Back or the keyboard's down key.
-    val imeBottom = WindowInsets.ime.getBottom(density)
-    var wasImeVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(imeBottom, keysRowOpen) {
-        val visible = imeBottom > 0
-        if (visible) {
-            wasImeVisible = true
-        } else if (wasImeVisible) {
-            wasImeVisible = false
-            if (typing) typing = false
-        }
+    BackHandler(enabled = !showTabletPrompt && flyout == ToolFlyout.NONE && keyboardOpen) {
+        keyboardOpen = false
     }
 
     DisposableEffect(trackpadMode) {
@@ -678,14 +667,8 @@ fun SecondScreenView(onDone: () -> Unit) {
         }
     }
 
-    fun sendKey(key: String) {
-        dictation.cancel()
-        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-        stream[0]?.key(key, mods.toList())
-        mods.clear()
-    }
-
-    Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { area = it }) {
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { area = it }) {
         Box(
             Modifier
                 .align(Alignment.Center)
@@ -864,8 +847,8 @@ fun SecondScreenView(onDone: () -> Unit) {
             bitrateMbps = p.bitrate,
             stats = stats,
             dictation = dictation,
-            typing = typing,
-            keysRowOpen = keysRowOpen,
+            typing = keyboardOpen,
+            keysRowOpen = keyboardOpen,
             trackpadMode = trackpadMode,
             hasTouchpad = hasTouchpad,
             hasScreenTools = hasScreenTools,
@@ -886,21 +869,11 @@ fun SecondScreenView(onDone: () -> Unit) {
             onCloseFlyout = { flyout = ToolFlyout.NONE },
             onFold = { flyout = ToolFlyout.NONE },
             onKeyboardTap = {
-                if (typing) {
-                    typing = false
-                    keysRowOpen = false
-                } else {
-                    keysRowOpen = true
-                    typing = true
-                }
+                keyboardOpen = !keyboardOpen
             },
             onKeyboardLongPress = {
-                if (keysRowOpen && !typing) {
-                    keysRowOpen = false
-                } else {
-                    typing = false
-                    keysRowOpen = true
-                }
+                PcKeyboardPrefs.setMode(ctx, PcKeyboardPrefs.MODE_PC)
+                keyboardOpen = true
             },
             onToggleInput = {
                 val next = if (trackpadMode) "touch" else "pad"
@@ -924,7 +897,7 @@ fun SecondScreenView(onDone: () -> Unit) {
             onStop = onDone,
         )
 
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = flyout == ToolFlyout.QUALITY,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
                 scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.9f),
@@ -1031,7 +1004,7 @@ fun SecondScreenView(onDone: () -> Unit) {
                 }
             }
         }
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = flyout == ToolFlyout.GESTURES,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
                 scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.9f),
@@ -1052,7 +1025,7 @@ fun SecondScreenView(onDone: () -> Unit) {
             voiceStatus == null &&
             dictation.finalText.isEmpty() &&
             shown == null
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = showMirrorTip,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
             exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
@@ -1085,19 +1058,19 @@ fun SecondScreenView(onDone: () -> Unit) {
             }
         }
 
-        AnimatedVisibility(showTiledHint && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
+        androidx.compose.animation.AnimatedVisibility(showTiledHint && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
             Surface(shape = CircleShape, color = cs.inverseSurface, contentColor = cs.inverseOnSurface) {
                 Text(stringResource(R.string.second_drag_tiled_hint), style = Expressive.title(13.sp), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
         }
-        AnimatedVisibility(shown != null && !showTiledHint && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
+        androidx.compose.animation.AnimatedVisibility(shown != null && !showTiledHint && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
             Surface(shape = CircleShape, color = cs.inverseSurface, contentColor = cs.inverseOnSurface) {
                 Text(shown ?: "", style = Expressive.title(14.sp), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
         }
 
         // First-session short sheet over the video: "Use the PC as a tablet?"
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = showTabletPrompt,
             enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
             exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
@@ -1217,65 +1190,21 @@ fun SecondScreenView(onDone: () -> Unit) {
             }
         }
 
-        // ── Extra keys row: stays above the IME, or on its own without it ──
-        if (keysRowOpen) {
-            Surface(
-                color = cs.surfaceContainerHigh.copy(alpha = 0.92f),
-                contentColor = cs.onSurface,
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding(),
-            ) {
-                Box(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        KeysRow(
-                            mods = mods,
-                            onKey = ::sendKey,
-                            onMod = { m ->
-                                haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
-                                if (m in mods) mods.remove(m) else mods.add(m)
-                            },
-                            modifier = Modifier.weight(1f),
-                            compact = true,
-                        )
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                typing = !typing
-                            },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                painterResource(if (typing) R.drawable.rounded_keyboard_hide else R.drawable.rounded_keyboard),
-                                stringResource(R.string.second_keys_ime),
-                                Modifier.size(20.dp),
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                typing = false
-                                keysRowOpen = false
-                            },
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.rounded_close),
-                                stringResource(R.string.second_keys_close),
-                                Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                    PcTyping(
-                        focus = focus,
-                        modsHeld = { mods.isNotEmpty() },
-                        text = { t -> dictation.cancel(); stream[0]?.text(t) },
-                        key = { k -> dictation.cancel(); stream[0]?.key(k, mods.toList()); mods.clear() },
-                    )
-                }
-            }
+        }
+
+        if (keyboardOpen) {
+            PcKeyboardPanel(
+                sink = screenSink,
+                pcId = pc?.id,
+                clearKey = listOf(r.token, r.output, r.mode, pcLocked),
+                onClose = { keyboardOpen = false },
+                onActivity = { dictation.cancel() },
+                windows = windows,
+                onFocusWindow = {
+                    dictation.cancel()
+                    SecondScreen.focusWindow(it)
+                },
+            )
         }
     }
 }
@@ -1595,18 +1524,19 @@ private fun FloatingTools(
                     )
                 }
                 if (hasScreenTools) {
-                    ToolButton(
-                        icon = R.drawable.rounded_apps,
-                        label = stringResource(R.string.second_launcher),
-                        active = false,
-                        onClick = onLauncher,
-                    )
                     if (mode == "mirror") {
                         ToolButton(
                             icon = R.drawable.rounded_grid_view,
                             label = stringResource(R.string.second_workspaces),
                             active = flyout == ToolFlyout.WORKSPACES,
                             onClick = { onToggleFlyout(ToolFlyout.WORKSPACES) },
+                        )
+                    } else {
+                        ToolButton(
+                            icon = R.drawable.rounded_apps,
+                            label = stringResource(R.string.second_launcher),
+                            active = false,
+                            onClick = onLauncher,
                         )
                     }
                 }
@@ -1682,6 +1612,7 @@ private fun FloatingTools(
                     onDraw = { onDraw(); onCloseFlyout() },
                     onSwitch = { onSwitch(); onCloseFlyout() },
                     onRotate = { onRotate(); onCloseFlyout() },
+                    onLauncher = { onLauncher(); onCloseFlyout() },
                     onToggleTablet = onToggleTablet,
                     onRestoreFamily = { onRestoreFamily(); onCloseFlyout() },
                     onToggleFloatWindows = onToggleFloatWindows,
@@ -1876,6 +1807,7 @@ private fun MoreFlyout(
     onDraw: () -> Unit,
     onSwitch: () -> Unit,
     onRotate: () -> Unit,
+    onLauncher: () -> Unit,
     onToggleTablet: () -> Unit,
     onRestoreFamily: () -> Unit,
     onToggleFloatWindows: () -> Unit,
@@ -1893,6 +1825,9 @@ private fun MoreFlyout(
         }
         if (mode == "mirror" && screens > 1) {
             add(MoreTile(R.drawable.rounded_swap_horiz, stringResource(R.string.second_tile_switch), false, onSwitch))
+        }
+        if (mode == "mirror" && hasScreenTools) {
+            add(MoreTile(R.drawable.rounded_apps, stringResource(R.string.second_launcher), false, onLauncher))
         }
         if (hasScreenTools) {
             if (canRestoreFamily) {

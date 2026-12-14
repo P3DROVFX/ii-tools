@@ -72,6 +72,14 @@ data class PcMonitor(val name: String, val label: String, val width: Int, val he
 /** One workspace on the mirrored output. */
 data class ScreenWorkspace(val id: Int, val name: String, val active: Boolean, val windows: Int)
 
+/** One open window reported by the shell for quick switching in the keyboard toolbar. */
+data class ScreenWindow(val addr: String, val cls: String, val icon: String, val title: String, val active: Boolean, val ws: Int) {
+    fun shortLabel(): String {
+        val raw = cls.ifBlank { title }.substringAfterLast('.')
+        return raw.replaceFirstChar { it.uppercase() }.take(14)
+    }
+}
+
 /** Where the phone as a monitor is (PROTOCOL.md, "Second screen"). */
 sealed interface ScreenState {
     data object Idle : ScreenState
@@ -117,6 +125,9 @@ object SecondScreen {
 
     private val _workspaces = MutableStateFlow<List<ScreenWorkspace>>(emptyList())
     val workspaces: StateFlow<List<ScreenWorkspace>> = _workspaces.asStateFlow()
+
+    private val _windows = MutableStateFlow<List<ScreenWindow>>(emptyList())
+    val windows: StateFlow<List<ScreenWindow>> = _windows.asStateFlow()
 
     private val _family = MutableStateFlow("ii")
     val family: StateFlow<String> = _family.asStateFlow()
@@ -227,6 +238,13 @@ object SecondScreen {
         val ed = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         if (clean == "ask") ed.remove(MIRROR_TABLET_PREFIX + pcId) else ed.putString(MIRROR_TABLET_PREFIX + pcId, clean)
         ed.apply()
+    }
+
+    /** Focus an open window on the PC by its Hyprland address. */
+    fun focusWindow(addr: String) {
+        if (addr.isNotEmpty()) {
+            LinkHub.sendJson(JSONObject().put("t", "screen").put("a", "focusWindow").put("addr", addr))
+        }
     }
 
     /** Open the launcher on the session's output. */
@@ -405,6 +423,7 @@ object SecondScreen {
         _stats.value = null
         _audio.value = false
         _workspaces.value = emptyList()
+        _windows.value = emptyList()
         _family.value = "ii"
         _familyKnown.value = false
         _savedFamily.value = ""
@@ -445,6 +464,7 @@ object SecondScreen {
             _stats.value = null
             _audio.value = false
             _workspaces.value = emptyList()
+            _windows.value = emptyList()
             _family.value = "ii"
             _familyKnown.value = false
             _savedFamily.value = ""
@@ -467,6 +487,19 @@ object SecondScreen {
                 val o = a.getJSONObject(i)
                 ScreenWorkspace(o.optInt("id"), o.optString("name"), o.optBoolean("active"), o.optInt("windows"))
             }
+        }
+        m.optJSONArray("windows")?.let { a ->
+            _windows.value = List(a.length()) { i ->
+                val o = a.getJSONObject(i)
+                ScreenWindow(
+                    addr = o.optString("addr"),
+                    cls = o.optString("cls"),
+                    icon = o.optString("icon"),
+                    title = o.optString("title"),
+                    active = o.optBoolean("active"),
+                    ws = o.optInt("ws"),
+                )
+            }.filter { it.addr.isNotEmpty() }
         }
         m.optString("family").ifEmpty { null }?.let { fam ->
             _family.value = fam
@@ -531,6 +564,7 @@ object SecondScreen {
                 _stats.value = null
                 _audio.value = false
                 _workspaces.value = emptyList()
+                _windows.value = emptyList()
                 _family.value = "ii"
                 _familyKnown.value = false
                 _savedFamily.value = ""
