@@ -30,7 +30,7 @@ android {
         applicationId = "dev.ii.tools"
         minSdk = 28 // Android 9+ (Material You dynamic colour on 12+)
         targetSdk = 37
-        versionCode = 10602 // major * 10000 + minor * 100 + patch
+        versionCode = (findProperty("iiVersionCode") as String?)?.toIntOrNull() ?: 10602 // major * 10000 + minor * 100 + patch
         versionName = "1.6.2"
         buildConfigField("boolean", "SAMSUNG_HEALTH", (samsungAar != null).toString())
     }
@@ -106,4 +106,5 @@ dependencies {
         implementation(libs.kotlin.parcelize.runtime)
     }
     debugImplementation(libs.compose.ui.tooling)
+    testImplementation(libs.junit)
 }

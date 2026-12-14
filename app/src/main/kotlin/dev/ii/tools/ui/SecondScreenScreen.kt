@@ -4,9 +4,11 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -18,12 +20,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +48,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -120,6 +121,10 @@ import dev.ii.tools.R
 import dev.ii.tools.SecondScreenViewActivity
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.link.LinkStatus
+import dev.ii.tools.screen.MirrorGestureAction
+import dev.ii.tools.screen.MirrorGestureRecognizer
+import dev.ii.tools.screen.MirrorPointer
+import dev.ii.tools.screen.MirrorViewport
 import dev.ii.tools.screen.ScreenPrefs
 import dev.ii.tools.screen.ScreenSession
 import dev.ii.tools.screen.ScreenSocket
@@ -129,10 +134,13 @@ import dev.ii.tools.screen.hevcSupported
 import dev.ii.tools.screen.ScreenStream
 import dev.ii.tools.screen.ScreenWorkspace
 import dev.ii.tools.screen.SecondScreen
+import dev.ii.tools.screen.ThreeFingerGesture
 import dev.ii.tools.touchpad.Touchpad
 import dev.ii.tools.ui.theme.Expressive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -148,11 +156,14 @@ fun SecondScreenScreen(onBack: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val status by LinkHub.status.collectAsStateWithLifecycle()
     val shell by LinkHub.shell.collectAsStateWithLifecycle()
+    val pc by LinkHub.pc.collectAsStateWithLifecycle()
     val state by SecondScreen.state.collectAsStateWithLifecycle()
     val prefs by SecondScreen.prefs(ctx).collectAsStateWithLifecycle()
+    val mirrorTabletPrefs by SecondScreen.mirrorTabletPrefs.collectAsStateWithLifecycle()
     val online = status is LinkStatus.Online && shell != null
     val supported = shell?.caps?.contains("screen") == true
     val hasWifi = shell?.caps?.contains("screenWifi") == true
+    val hasScreenTools = shell?.caps?.contains("screenTools") == true
     val ready = online && supported
 
     DisposableEffect(Unit) {
@@ -278,6 +289,12 @@ fun SecondScreenScreen(onBack: () -> Unit) {
                         p.side,
                     ) { set(p.copy(side = it)) }
                     ScreenOrientationChoice(p.orient) { set(p.copy(orient = it)) }
+                    val pcId = pc?.id
+                    if (pcId != null && hasScreenTools) {
+                        ScreenMirrorTabletChoice(mirrorTabletPrefs[pcId] ?: "ask") {
+                            SecondScreen.setMirrorTabletPref(ctx, pcId, it)
+                        }
+                    }
                     if (monitors.size > 1) {
                         Choice(
                             stringResource(R.string.second_mirror_which),
@@ -338,6 +355,20 @@ internal fun ScreenOrientationChoice(orient: String, onPick: (String) -> Unit) {
     )
 }
 
+@Composable
+internal fun ScreenMirrorTabletChoice(choice: String, onPick: (String) -> Unit) {
+    Choice(
+        stringResource(R.string.second_mirror_tablet_pref),
+        listOf(
+            "ask" to stringResource(R.string.second_mirror_tablet_ask),
+            "tablet" to stringResource(R.string.second_mirror_tablet_use),
+            "keep" to stringResource(R.string.second_mirror_tablet_keep),
+        ),
+        choice,
+        onPick,
+    )
+}
+
 /** A label over connected toggle buttons: one of [options]. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -380,7 +411,7 @@ private fun failure(code: String, hasWifi: Boolean): String = stringResource(
     },
 )
 
-private enum class ToolFlyout { NONE, MORE, WORKSPACES, QUALITY }
+private enum class ToolFlyout { NONE, MORE, WORKSPACES, QUALITY, GESTURES }
 
 /**
  * The PC's output, full screen and sideways: the picture fitted to the display, every
@@ -400,12 +431,22 @@ fun SecondScreenView(onDone: () -> Unit) {
     val stats by SecondScreen.stats.collectAsStateWithLifecycle()
     val prefs by SecondScreen.prefs(ctx).collectAsStateWithLifecycle()
     val shell by LinkHub.shell.collectAsStateWithLifecycle()
+    val pc by LinkHub.pc.collectAsStateWithLifecycle()
+    val active by LinkHub.active.collectAsStateWithLifecycle()
     val workspaces by SecondScreen.workspaces.collectAsStateWithLifecycle()
     val family by SecondScreen.family.collectAsStateWithLifecycle()
+    val familyKnown by SecondScreen.familyKnown.collectAsStateWithLifecycle()
+    val savedFamily by SecondScreen.savedFamily.collectAsStateWithLifecycle()
+    val firstFrameReady by SecondScreen.firstFrameReady.collectAsStateWithLifecycle()
+    val mirrorTabletPrefs by SecondScreen.mirrorTabletPrefs.collectAsStateWithLifecycle()
+    val floatWindows by SecondScreen.floatWindows.collectAsStateWithLifecycle()
+    val tiledDragHint by SecondScreen.tiledDragHint.collectAsStateWithLifecycle()
     val audioOn by SecondScreen.audio.collectAsStateWithLifecycle()
     val p = prefs ?: ScreenPrefs()
     val ready = state as? ScreenState.Ready
     val sessionToken = remember { ready?.token }
+    val pcLocked = "lock" in active
+    val canRestoreFamily = savedFamily.isNotEmpty()
 
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -470,6 +511,7 @@ fun SecondScreenView(onDone: () -> Unit) {
     val caps = shell?.caps.orEmpty()
     val hasTouchpad = "touchpad" in caps
     val hasScreenTools = "screenTools" in caps
+    val hasScreenWindows = "screenWindows" in caps
     val hasScreenAudio = "screenAudio" in caps
     val trackpadMode = hasTouchpad && p.input == "pad"
 
@@ -477,8 +519,9 @@ fun SecondScreenView(onDone: () -> Unit) {
     val dictation = rememberScreenDictation(r.token) {
         if ((SecondScreen.state.value as? ScreenState.Ready)?.token == r.token) stream[0] else null
     }
-    // Picture ids → the PC's finger ids (0–9), kept while the finger is down.
+    // Picture ids → the PC's finger ids (0–9), kept while the finger is down (Extend mode).
     val ids = remember { HashMap<PointerId, Int>() }
+    val activeRecognizer = remember { arrayOfNulls<MirrorGestureRecognizer>(1) }
     var keysRowOpen by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
     var flyout by remember { mutableStateOf(ToolFlyout.NONE) }
@@ -489,12 +532,65 @@ fun SecondScreenView(onDone: () -> Unit) {
     val mods = remember { mutableStateListOf<String>() }
     val focus = remember { FocusRequester() }
     val ime = LocalSoftwareKeyboardController.current
+    var tabletPromptHandled by remember(r.token) { mutableStateOf(false) }
+    var showTabletPrompt by remember(r.token) { mutableStateOf(false) }
+    var floatWindowsChecked by remember(r.token) { mutableStateOf(true) }
+    var rememberTabletChoice by remember(r.token) { mutableStateOf(false) }
+    val dragSeq = remember { intArrayOf(0) }
+    val lastDragSentMs = remember { longArrayOf(0L) }
 
-    fun clampPan(offset: Offset, scale: Float, size: IntSize): Offset {
-        if (scale <= 1f || size == IntSize.Zero) return Offset.Zero
-        val maxX = size.width * (scale - 1f) / 2f
-        val maxY = size.height * (scale - 1f) / 2f
-        return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
+    fun applyMirrorActions(actions: List<MirrorGestureAction>) {
+        for (a in actions) {
+            when (a) {
+                is MirrorGestureAction.RemoteTouches -> stream[0]?.touches(a.fingers)
+                is MirrorGestureAction.Transform -> {
+                    zoom = a.zoom
+                    pan = Offset(a.panX, a.panY)
+                }
+                MirrorGestureAction.HapticThreshold -> {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                }
+                is MirrorGestureAction.TriggerThreeFinger -> {
+                    dictation.cancel()
+                    if (hasScreenTools) {
+                        when (a.gesture) {
+                            ThreeFingerGesture.WORKSPACE_PREV -> SecondScreen.workspaceStep("prev")
+                            ThreeFingerGesture.WORKSPACE_NEXT -> SecondScreen.workspaceStep("next")
+                            ThreeFingerGesture.SWIPE_UP -> if (hasScreenWindows) SecondScreen.swipe("up") else SecondScreen.launcher()
+                            ThreeFingerGesture.SWIPE_DOWN -> if (hasScreenWindows) SecondScreen.swipe("down")
+                        }
+                    }
+                }
+                MirrorGestureAction.WindowDragStart -> {
+                    dictation.cancel()
+                    if (hasScreenWindows) {
+                        dragSeq[0] += 1
+                        lastDragSentMs[0] = 0L
+                        SecondScreen.winDrag("start", dragSeq[0])
+                    }
+                }
+                is MirrorGestureAction.WindowDragMove -> {
+                    if (hasScreenWindows) {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastDragSentMs[0] >= 16L) {
+                            lastDragSentMs[0] = now
+                            dragSeq[0] += 1
+                            SecondScreen.winDrag("move", dragSeq[0], a.dxNorm, a.dyNorm)
+                        }
+                    }
+                }
+                MirrorGestureAction.WindowDragEnd -> {
+                    if (hasScreenWindows) {
+                        dragSeq[0] += 1
+                        SecondScreen.winDrag("end", dragSeq[0])
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelMirrorGesture() {
+        activeRecognizer[0]?.cancel()?.let(::applyMirrorActions)
     }
 
     fun resetZoom() {
@@ -503,7 +599,43 @@ fun SecondScreenView(onDone: () -> Unit) {
     }
 
     LaunchedEffect(r.mode, r.width, r.height, r.output) {
+        cancelMirrorGesture()
         resetZoom()
+    }
+
+    LaunchedEffect(pcLocked) {
+        if (pcLocked) cancelMirrorGesture()
+    }
+
+    LaunchedEffect(r.token, r.mode, trackpadMode, hasScreenTools, hasScreenWindows, firstFrameReady, familyKnown, family, pc?.id) {
+        if (tabletPromptHandled) return@LaunchedEffect
+        if (r.mode != "mirror" || trackpadMode || !hasScreenTools) return@LaunchedEffect
+        if (!firstFrameReady || !familyKnown) return@LaunchedEffect
+        tabletPromptHandled = true
+        val pcId = pc?.id
+        val saved = if (pcId != null) mirrorTabletPrefs[pcId] ?: "ask" else "ask"
+        if (family == "tablet") {
+            if (hasScreenWindows && !floatWindows) {
+                when (saved) {
+                    "tablet" -> SecondScreen.setFloatWindows(true)
+                    "keep" -> Unit
+                    else -> showTabletPrompt = true
+                }
+            }
+            return@LaunchedEffect
+        }
+        when (saved) {
+            "tablet" -> SecondScreen.setFamily("tablet", floatWindows = hasScreenWindows)
+            "keep" -> Unit
+            else -> showTabletPrompt = true
+        }
+    }
+
+    BackHandler(enabled = showTabletPrompt) {
+        showTabletPrompt = false
+    }
+    BackHandler(enabled = !showTabletPrompt && flyout != ToolFlyout.NONE) {
+        flyout = ToolFlyout.NONE
     }
 
     LaunchedEffect(typing) {
@@ -595,6 +727,7 @@ fun SecondScreenView(onDone: () -> Unit) {
                             override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
                             override fun surfaceDestroyed(h: SurfaceHolder) {
+                                cancelMirrorGesture()
                                 dictation.cancel()
                                 stream[0]?.let {
                                     SecondScreen.detachSession(it)
@@ -633,7 +766,7 @@ fun SecondScreenView(onDone: () -> Unit) {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         if (dictation.status != null) dictation.cancel()
                     }
-                }.pointerInput(r.mode, trackpadMode) {
+                }.pointerInput(r.mode, trackpadMode, r.output, hasScreenTools) {
                     if (trackpadMode) {
                         awaitEachGesture {
                             do {
@@ -648,91 +781,64 @@ fun SecondScreenView(onDone: () -> Unit) {
                                 event.changes.forEach { it.consume() }
                             } while (event.changes.any { it.pressed })
                         }
+                    } else if (r.mode == "mirror") {
+                        val recognizer = MirrorGestureRecognizer(
+                            touchSlopPx = viewConfiguration.touchSlop,
+                            threeFingerThresholdPx = with(density) { 48.dp.toPx() },
+                        )
+                        activeRecognizer[0] = recognizer
+                        try {
+                            awaitEachGesture {
+                                var active = true
+                                while (active) {
+                                    val waitMs = if (recognizer.isWaitingForFormation) {
+                                        recognizer.formationRemainingMs(SystemClock.uptimeMillis())
+                                    } else {
+                                        0L
+                                    }
+                                    val event = if (recognizer.isWaitingForFormation) {
+                                        withTimeoutOrNull(waitMs.coerceAtLeast(1L)) { awaitPointerEvent() }
+                                    } else {
+                                        awaitPointerEvent()
+                                    }
+                                    val vp = MirrorViewport(
+                                        width = size.width.toFloat().coerceAtLeast(1f),
+                                        height = size.height.toFloat().coerceAtLeast(1f),
+                                        zoom = zoom,
+                                        panX = pan.x,
+                                        panY = pan.y,
+                                    )
+                                    if (event == null) {
+                                        applyMirrorActions(recognizer.onFormationTimeout(SystemClock.uptimeMillis(), vp))
+                                        continue
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                    val down = event.changes.filter { it.pressed }
+                                    val uptime = event.changes.maxOfOrNull { it.uptimeMillis } ?: SystemClock.uptimeMillis()
+                                    val pointers = down.map { MirrorPointer(it.id.value, it.position.x, it.position.y) }
+                                    applyMirrorActions(recognizer.onPointers(pointers, uptime, vp))
+                                    active = down.isNotEmpty()
+                                }
+                            }
+                        } finally {
+                            applyMirrorActions(recognizer.cancel())
+                            if (activeRecognizer[0] === recognizer) activeRecognizer[0] = null
+                        }
                     } else {
-                        var lastTwoFingerTapAt = 0L
                         awaitEachGesture {
-                            var wasMultiTouch = false
-                            var sentTouch = false
-                            var maxFingers = 0
-                            var downAt = 0L
-                            var upAt = 0L
-                            var movedPastSlop = false
-                            val downPositions = HashMap<PointerId, Offset>()
-                            val touchSlop = viewConfiguration.touchSlop
                             do {
                                 val event = awaitPointerEvent()
                                 val w = size.width.toFloat().coerceAtLeast(1f)
                                 val h = size.height.toFloat().coerceAtLeast(1f)
                                 event.changes.forEach { it.consume() }
                                 val down = event.changes.filter { it.pressed }
-                                if (down.size > maxFingers) maxFingers = down.size
-                                val time = event.changes.maxOfOrNull { it.uptimeMillis } ?: upAt
-                                if (downAt == 0L && down.isNotEmpty()) downAt = time
-                                upAt = time
-                                for (c in down) {
-                                    val start = downPositions.getOrPut(c.id) { c.position }
-                                    if ((c.position - start).getDistance() > touchSlop) movedPastSlop = true
+                                ids.keys.retainAll(down.map { it.id }.toSet())
+                                val fingers = down.mapNotNull { c ->
+                                    val id = ids.getOrPut(c.id) { (0..9).firstOrNull { it !in ids.values } ?: return@mapNotNull null }
+                                    Triple(id, (c.position.x / w).coerceIn(0f, 1f), (c.position.y / h).coerceIn(0f, 1f))
                                 }
-
-                                if (r.mode == "mirror" && down.size >= 2) {
-                                    if (!wasMultiTouch) {
-                                        wasMultiTouch = true
-                                        if (sentTouch) {
-                                            ids.clear()
-                                            stream[0]?.touches(emptyList())
-                                            sentTouch = false
-                                        }
-                                    }
-                                    if (down.count { it.previousPressed } >= 2) {
-                                        val zoomChange = event.calculateZoom()
-                                        val panChange = event.calculatePan()
-                                        val centroid = event.calculateCentroid(useCurrent = false)
-                                        if (zoomChange != 1f || panChange != Offset.Zero) {
-                                            val prevZoom = zoom
-                                            val nextZoom = (prevZoom * zoomChange).coerceIn(1f, 4f)
-                                            val ratio = nextZoom / prevZoom
-                                            val center = Offset(w / 2f, h / 2f)
-                                            val nextPan = if (nextZoom <= 1.001f) {
-                                                Offset.Zero
-                                            } else {
-                                                pan * ratio + panChange + (centroid - center) * (1f - ratio)
-                                            }
-                                            zoom = if (nextZoom <= 1.001f) 1f else nextZoom
-                                            pan = clampPan(nextPan, zoom, size)
-                                        }
-                                    }
-                                } else if (!wasMultiTouch) {
-                                    ids.keys.retainAll(down.map { it.id }.toSet())
-                                    val fingers = down.mapNotNull { c ->
-                                        val id = ids.getOrPut(c.id) { (0..9).firstOrNull { it !in ids.values } ?: return@mapNotNull null }
-                                        val u = if (r.mode == "mirror" && zoom > 1f) {
-                                            (0.5f + (c.position.x - w / 2f - pan.x) / (w * zoom)).coerceIn(0f, 1f)
-                                        } else {
-                                            (c.position.x / w).coerceIn(0f, 1f)
-                                        }
-                                        val v = if (r.mode == "mirror" && zoom > 1f) {
-                                            (0.5f + (c.position.y - h / 2f - pan.y) / (h * zoom)).coerceIn(0f, 1f)
-                                        } else {
-                                            (c.position.y / h).coerceIn(0f, 1f)
-                                        }
-                                        Triple(id, u, v)
-                                    }
-                                    stream[0]?.touches(fingers)
-                                    sentTouch = fingers.isNotEmpty()
-                                }
+                                stream[0]?.touches(fingers)
                             } while (event.changes.any { it.pressed })
-
-                            if (r.mode == "mirror" && maxFingers == 2 && !movedPastSlop && upAt - downAt < 300L) {
-                                if (lastTwoFingerTapAt != 0L && upAt - lastTwoFingerTapAt <= viewConfiguration.doubleTapTimeoutMillis) {
-                                    resetZoom()
-                                    lastTwoFingerTapAt = 0L
-                                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOff)
-                                } else {
-                                    lastTwoFingerTapAt = upAt
-                                }
-                            } else {
-                                lastTwoFingerTapAt = 0L
-                            }
                         }
                     }
                 },
@@ -763,9 +869,12 @@ fun SecondScreenView(onDone: () -> Unit) {
             trackpadMode = trackpadMode,
             hasTouchpad = hasTouchpad,
             hasScreenTools = hasScreenTools,
+            hasScreenWindows = hasScreenWindows,
             hasScreenAudio = hasScreenAudio,
             workspaces = workspaces,
             family = family,
+            canRestoreFamily = canRestoreFamily,
+            floatWindows = floatWindows,
             audioOn = audioOn,
             zoom = if (r.mode == "mirror") zoom else 1f,
             flyout = flyout,
@@ -804,7 +913,12 @@ fun SecondScreenView(onDone: () -> Unit) {
             onDraw = { SecondScreen.draw() },
             onSwitch = { dictation.cancel(); SecondScreen.switchNext() },
             onRotate = { SecondScreen.setOrient(if (r.orient == "portrait") "landscape" else "portrait") },
-            onToggleTablet = { SecondScreen.setFamily(if (family == "tablet") "ii" else "tablet") },
+            onToggleTablet = {
+                if (family == "tablet") SecondScreen.restoreFamily()
+                else SecondScreen.setFamily("tablet", floatWindows = hasScreenWindows)
+            },
+            onRestoreFamily = { SecondScreen.restoreFamily() },
+            onToggleFloatWindows = { SecondScreen.setFloatWindows(!floatWindows) },
             onToggleAudio = { SecondScreen.setAudio(!audioOn) },
             onResetZoom = ::resetZoom,
             onStop = onDone,
@@ -888,6 +1002,13 @@ fun SecondScreenView(onDone: () -> Unit) {
             kotlinx.coroutines.delay(1600)
             shown = null
         }
+        var showTiledHint by remember { mutableStateOf(false) }
+        LaunchedEffect(tiledDragHint) {
+            if (tiledDragHint == 0L) return@LaunchedEffect
+            showTiledHint = true
+            kotlinx.coroutines.delay(2400)
+            showTiledHint = false
+        }
         val voiceStatus = dictation.status
         if (voiceStatus != null || dictation.finalText.isNotEmpty()) {
             Surface(
@@ -910,9 +1031,189 @@ fun SecondScreenView(onDone: () -> Unit) {
                 }
             }
         }
-        AnimatedVisibility(shown != null && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
+        AnimatedVisibility(
+            visible = flyout == ToolFlyout.GESTURES,
+            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
+                scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.9f),
+            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.9f),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            MirrorGesturesCard(onClose = { flyout = ToolFlyout.NONE })
+        }
+
+        // First-session dismissible tip (shown once, after the Tablet sheet is handled).
+        val showMirrorTip = r.mode == "mirror" &&
+            hasScreenTools &&
+            !trackpadMode &&
+            !p.mirrorTipSeen &&
+            !showTabletPrompt &&
+            firstFrameReady &&
+            voiceStatus == null &&
+            dictation.finalText.isEmpty() &&
+            shown == null
+        AnimatedVisibility(
+            visible = showMirrorTip,
+            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp, start = 16.dp, end = 16.dp),
+        ) {
+            Surface(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                    SecondScreen.setPrefs(ctx, p.copy(mirrorTipSeen = true))
+                },
+                shape = CircleShape,
+                color = cs.surfaceContainerHigh.copy(alpha = 0.94f),
+                contentColor = cs.onSurface,
+            ) {
+                Row(
+                    Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(painterResource(R.drawable.rounded_swipe), null, Modifier.size(18.dp), tint = cs.primary)
+                    Text(
+                        stringResource(R.string.second_mirror_tip),
+                        style = Expressive.title(13.sp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(painterResource(R.drawable.rounded_close), stringResource(R.string.cancel), Modifier.size(18.dp))
+                }
+            }
+        }
+
+        AnimatedVisibility(showTiledHint && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
+            Surface(shape = CircleShape, color = cs.inverseSurface, contentColor = cs.inverseOnSurface) {
+                Text(stringResource(R.string.second_drag_tiled_hint), style = Expressive.title(13.sp), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            }
+        }
+        AnimatedVisibility(shown != null && !showTiledHint && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
             Surface(shape = CircleShape, color = cs.inverseSurface, contentColor = cs.inverseOnSurface) {
                 Text(shown ?: "", style = Expressive.title(14.sp), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            }
+        }
+
+        // First-session short sheet over the video: "Use the PC as a tablet?"
+        AnimatedVisibility(
+            visible = showTabletPrompt,
+            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .pointerInput(Unit) { detectTapGestures { showTabletPrompt = false } },
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(Radius.card),
+                    color = cs.surfaceContainerHigh,
+                    contentColor = cs.onSurface,
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .padding(16.dp)
+                        .pointerInput(Unit) { detectTapGestures { } },
+                ) {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.second_tablet_prompt_title),
+                            style = Expressive.wide(20.sp),
+                        )
+                        Text(
+                            stringResource(R.string.second_tablet_prompt_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        if (hasScreenWindows) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                                        floatWindowsChecked = !floatWindowsChecked
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = floatWindowsChecked,
+                                    onCheckedChange = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                                        floatWindowsChecked = it
+                                    },
+                                )
+                                Text(
+                                    stringResource(R.string.second_tablet_prompt_float),
+                                    style = Expressive.title(14.sp),
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                                    rememberTabletChoice = !rememberTabletChoice
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(
+                                checked = rememberTabletChoice,
+                                onCheckedChange = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                                    rememberTabletChoice = it
+                                },
+                            )
+                            Text(
+                                stringResource(R.string.second_tablet_prompt_remember),
+                                style = Expressive.title(14.sp),
+                            )
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledPill(
+                                stringResource(R.string.second_mirror_tablet_use),
+                                onClick = {
+                                    if (rememberTabletChoice) {
+                                        pc?.id?.let { SecondScreen.setMirrorTabletPref(ctx, it, "tablet") }
+                                    }
+                                    if (family == "tablet") {
+                                        if (hasScreenWindows && floatWindowsChecked) SecondScreen.setFloatWindows(true)
+                                    } else {
+                                        SecondScreen.setFamily("tablet", floatWindows = hasScreenWindows && floatWindowsChecked)
+                                    }
+                                    showTabletPrompt = false
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            TonalPill(
+                                stringResource(R.string.second_mirror_tablet_keep),
+                                onClick = {
+                                    if (rememberTabletChoice) {
+                                        pc?.id?.let { SecondScreen.setMirrorTabletPref(ctx, it, "keep") }
+                                    }
+                                    showTabletPrompt = false
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1015,9 +1316,12 @@ private fun FloatingTools(
     trackpadMode: Boolean,
     hasTouchpad: Boolean,
     hasScreenTools: Boolean,
+    hasScreenWindows: Boolean,
     hasScreenAudio: Boolean,
     workspaces: List<ScreenWorkspace>,
     family: String,
+    canRestoreFamily: Boolean,
+    floatWindows: Boolean,
     audioOn: Boolean,
     zoom: Float,
     flyout: ToolFlyout,
@@ -1035,6 +1339,8 @@ private fun FloatingTools(
     onSwitch: () -> Unit,
     onRotate: () -> Unit,
     onToggleTablet: () -> Unit,
+    onRestoreFamily: () -> Unit,
+    onToggleFloatWindows: () -> Unit,
     onToggleAudio: () -> Unit,
     onResetZoom: () -> Unit,
     onStop: () -> Unit,
@@ -1058,6 +1364,10 @@ private fun FloatingTools(
 
     val currentOnFold by rememberUpdatedState(onFold)
     val currentOnBarDock by rememberUpdatedState(onBarDock)
+    val currentOnLauncher by rememberUpdatedState(onLauncher)
+    val currentOnWorkspaceStep by rememberUpdatedState(onWorkspaceStep)
+    val currentMode by rememberUpdatedState(mode)
+    val currentHasScreenTools by rememberUpdatedState(hasScreenTools)
 
     if (area == IntSize.Zero) return
 
@@ -1096,6 +1406,8 @@ private fun FloatingTools(
             val areaW = area.width.toFloat()
             val areaH = area.height.toFloat()
             val dragHalf = with(density) { 24.dp.toPx() }
+            val swipeThreshold = with(density) { 36.dp.toPx() }
+            val longPressMs = viewConfiguration.longPressTimeoutMillis.coerceAtMost(350L)
             awaitEachGesture {
                 val down = awaitFirstDown()
                 down.consume()
@@ -1112,10 +1424,36 @@ private fun FloatingTools(
                     downInArea
                 }
                 val grabOffset = handleCenterInArea - downInArea
-                var moved = false
+                val canSwipeHandle = !open && currentMode == "mirror" && currentHasScreenTools
+                var reposition = false
+                var swiping = false
+                var armedSwipe: String? = null
                 var lastInArea = downInArea
+                val downAt = SystemClock.uptimeMillis()
+
                 while (true) {
-                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    val waitMs = if (canSwipeHandle && !reposition && !swiping) {
+                        (downAt + longPressMs - SystemClock.uptimeMillis()).coerceAtLeast(1L)
+                    } else {
+                        0L
+                    }
+                    val event = if (canSwipeHandle && !reposition && !swiping) {
+                        withTimeoutOrNull(waitMs) { awaitPointerEvent() }
+                    } else {
+                        awaitPointerEvent()
+                    }
+                    if (event == null) {
+                        // Held past long-press timeout without moving: enter reposition drag mode.
+                        reposition = true
+                        snapJob?.cancel()
+                        isSnapping = false
+                        open = false
+                        currentOnFold()
+                        dragPos = lastInArea + grabOffset
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        continue
+                    }
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) break
                     change.consume()
                     val curAc = areaCoords
@@ -1126,18 +1464,36 @@ private fun FloatingTools(
                         lastInArea + change.positionChange()
                     }
                     lastInArea = curInArea
-                    if (!moved && (curInArea - downInArea).getDistance() > viewConfiguration.touchSlop) {
-                        moved = true
-                        snapJob?.cancel()
-                        isSnapping = false
-                        open = false
-                        currentOnFold()
+                    val delta = curInArea - downInArea
+                    if (!reposition && !swiping && delta.getDistance() > viewConfiguration.touchSlop) {
+                        if (canSwipeHandle) {
+                            swiping = true
+                        } else {
+                            reposition = true
+                            snapJob?.cancel()
+                            isSnapping = false
+                            open = false
+                            currentOnFold()
+                        }
                     }
-                    if (moved) {
+                    if (reposition) {
                         dragPos = curInArea + grabOffset
+                    } else if (swiping) {
+                        val absX = abs(delta.x)
+                        val absY = abs(delta.y)
+                        val nextSwipe = when {
+                            delta.y <= -swipeThreshold && absY >= absX * 1.3f -> "launcher"
+                            delta.x <= -swipeThreshold && absX >= absY * 1.3f -> "next"
+                            delta.x >= swipeThreshold && absX >= absY * 1.3f -> "prev"
+                            else -> null
+                        }
+                        if (nextSwipe != null && nextSwipe != armedSwipe) {
+                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        }
+                        armedSwipe = nextSwipe
                     }
                 }
-                if (moved) {
+                if (reposition) {
                     val raw = dragPos ?: (lastInArea + grabOffset)
                     val clamped = Offset(
                         raw.x.coerceIn(dragHalf, (areaW - dragHalf).coerceAtLeast(dragHalf)),
@@ -1169,6 +1525,12 @@ private fun FloatingTools(
                         } finally {
                             isSnapping = false
                         }
+                    }
+                } else if (swiping) {
+                    when (armedSwipe) {
+                        "launcher" -> currentOnLauncher()
+                        "next" -> currentOnWorkspaceStep("next")
+                        "prev" -> currentOnWorkspaceStep("prev")
                     }
                 } else {
                     haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
@@ -1233,19 +1595,18 @@ private fun FloatingTools(
                     )
                 }
                 if (hasScreenTools) {
+                    ToolButton(
+                        icon = R.drawable.rounded_apps,
+                        label = stringResource(R.string.second_launcher),
+                        active = false,
+                        onClick = onLauncher,
+                    )
                     if (mode == "mirror") {
                         ToolButton(
                             icon = R.drawable.rounded_grid_view,
                             label = stringResource(R.string.second_workspaces),
                             active = flyout == ToolFlyout.WORKSPACES,
                             onClick = { onToggleFlyout(ToolFlyout.WORKSPACES) },
-                        )
-                    } else {
-                        ToolButton(
-                            icon = R.drawable.rounded_apps,
-                            label = stringResource(R.string.second_launcher),
-                            active = false,
-                            onClick = onLauncher,
                         )
                     }
                 }
@@ -1311,17 +1672,22 @@ private fun FloatingTools(
                     screens = screens,
                     transport = transport,
                     hasScreenTools = hasScreenTools,
+                    hasScreenWindows = hasScreenWindows,
                     hasScreenAudio = hasScreenAudio,
                     family = family,
+                    canRestoreFamily = canRestoreFamily,
+                    floatWindows = floatWindows,
                     keysRowOpen = keysRowOpen && !typing,
                     audioOn = audioOn,
                     onDraw = { onDraw(); onCloseFlyout() },
                     onSwitch = { onSwitch(); onCloseFlyout() },
                     onRotate = { onRotate(); onCloseFlyout() },
-                    onLauncher = { onLauncher(); onCloseFlyout() },
                     onToggleTablet = onToggleTablet,
+                    onRestoreFamily = { onRestoreFamily(); onCloseFlyout() },
+                    onToggleFloatWindows = onToggleFloatWindows,
                     onExtraKeys = { onKeyboardLongPress(); onCloseFlyout() },
                     onToggleAudio = onToggleAudio,
+                    onOpenGestures = { onToggleFlyout(ToolFlyout.GESTURES) },
                     onOpenQuality = { onToggleFlyout(ToolFlyout.QUALITY) },
                 )
                 ToolFlyout.WORKSPACES -> WorkspacesStrip(
@@ -1500,17 +1866,22 @@ private fun MoreFlyout(
     screens: Int,
     transport: String,
     hasScreenTools: Boolean,
+    hasScreenWindows: Boolean,
     hasScreenAudio: Boolean,
     family: String,
+    canRestoreFamily: Boolean,
+    floatWindows: Boolean,
     keysRowOpen: Boolean,
     audioOn: Boolean,
     onDraw: () -> Unit,
     onSwitch: () -> Unit,
     onRotate: () -> Unit,
-    onLauncher: () -> Unit,
     onToggleTablet: () -> Unit,
+    onRestoreFamily: () -> Unit,
+    onToggleFloatWindows: () -> Unit,
     onExtraKeys: () -> Unit,
     onToggleAudio: () -> Unit,
+    onOpenGestures: () -> Unit,
     onOpenQuality: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -1523,15 +1894,22 @@ private fun MoreFlyout(
         if (mode == "mirror" && screens > 1) {
             add(MoreTile(R.drawable.rounded_swap_horiz, stringResource(R.string.second_tile_switch), false, onSwitch))
         }
-        if (mode == "mirror" && hasScreenTools) {
-            add(MoreTile(R.drawable.rounded_apps, stringResource(R.string.second_launcher), false, onLauncher))
-        }
         if (hasScreenTools) {
-            add(MoreTile(R.drawable.rounded_tablet, stringResource(R.string.second_tile_tablet), family == "tablet", onToggleTablet))
+            if (canRestoreFamily) {
+                add(MoreTile(R.drawable.rounded_undo, stringResource(R.string.second_tile_restore_shell), true, onRestoreFamily))
+            } else {
+                add(MoreTile(R.drawable.rounded_tablet, stringResource(R.string.second_tile_tablet), family == "tablet", onToggleTablet))
+            }
+        }
+        if (mode == "mirror" && hasScreenWindows) {
+            add(MoreTile(R.drawable.rounded_grid_view, stringResource(R.string.second_tile_float_windows), floatWindows, onToggleFloatWindows))
         }
         add(MoreTile(R.drawable.rounded_keyboard_alt, stringResource(R.string.second_tile_keys), keysRowOpen, onExtraKeys))
         if (transport == "wifi" && hasScreenAudio) {
             add(MoreTile(R.drawable.rounded_volume_up, stringResource(R.string.second_tile_audio), audioOn, onToggleAudio))
+        }
+        if (mode == "mirror" && hasScreenTools) {
+            add(MoreTile(R.drawable.rounded_swipe, stringResource(R.string.second_tile_gestures), false, onOpenGestures))
         }
         add(MoreTile(R.drawable.rounded_tune, stringResource(R.string.second_tile_quality), false, onOpenQuality))
     }
@@ -1793,6 +2171,57 @@ private fun ToolButton(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(painterResource(icon), label)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MirrorGesturesCard(onClose: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val items = listOf(
+        R.string.second_gesture_1f_title to R.string.second_gesture_1f_desc,
+        R.string.second_gesture_2f_title to R.string.second_gesture_2f_desc,
+        R.string.second_gesture_3f_h_title to R.string.second_gesture_3f_h_desc,
+        R.string.second_gesture_3f_u_title to R.string.second_gesture_3f_u_desc,
+        R.string.second_gesture_3f_d_title to R.string.second_gesture_3f_d_desc,
+        R.string.second_gesture_4f_title to R.string.second_gesture_4f_desc,
+        R.string.second_gesture_handle_title to R.string.second_gesture_handle_desc,
+    )
+    Surface(
+        shape = RoundedCornerShape(Radius.card),
+        color = cs.surfaceContainerHigh,
+        contentColor = cs.onSurface,
+        modifier = Modifier
+            .widthIn(max = 400.dp)
+            .padding(16.dp)
+            .pointerInput(Unit) { detectTapGestures { } },
+    ) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.second_gestures_title),
+                    style = Expressive.wide(18.sp),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose) {
+                    Icon(painterResource(R.drawable.rounded_close), stringResource(R.string.cancel))
+                }
+            }
+            CardGroup {
+                items.forEach { (titleRes, descRes) ->
+                    ToolBlock {
+                        Text(stringResource(titleRes), style = Expressive.title(14.sp))
+                        Text(
+                            stringResource(descRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }

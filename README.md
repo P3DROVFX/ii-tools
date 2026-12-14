@@ -107,6 +107,11 @@ without the ones you refuse; that feature just stays off.
 What's planned next, in no particular order:
 
 - **Opus for the microphone.** An option for weak networks.
+- **iPhone and iPad web app (proposal).** Install from Safari and control the PC through
+  ii link. See the [PWA plan](docs/ios-pwa.md) (in Portuguese).
+- **ii-relay (planned).** Wake your PC through a Linux server or a second Android phone
+  on your home network. See the [release plan](docs/ii-relay.md) and
+  [draft setup guide](docs/ii-relay-guia.md) (in Portuguese).
 
 The long version is in [ROADMAP.md](ROADMAP.md).
 
@@ -334,6 +339,13 @@ The full contract is the shell's `scripts/iiLink/PROTOCOL.md`.
   playing on the PC (or goes to the phone alone, a switch in the PC's settings). The PC streams best with `ii-wf-recorder` (the shell's
   `scripts/wf-recorder-ii/build.sh install`): key frames and bitrate changes without
   restarting the encoder.
+  In **Mirror** direct-touch mode (with `screenTools`), three-finger horizontal swipes switch
+  workspaces on the mirrored display, three-finger swipe up opens the launcher, two-finger
+  pinch/drag zooms locally without stray clicks, and swiping the collapsed toolbar handle up
+  or sideways triggers the launcher or workspaces (hold and drag to move the handle). On the
+  first usable frame, Mirror can offer switching the shell temporarily to Tablet mode
+  (remembered per PC, configurable in *Second screen* and *Settings*, and restorable mid-session
+  without ending the stream).
   For **offline dictation** in either mode, focus a text field on the PC, tap the microphone
   beside the keyboard and speak when *Listening…* appears. Pause or tap the mic again to
   finish. Words appear in the focused PC field as you speak. The phone holds the last

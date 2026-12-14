@@ -23,6 +23,7 @@ shizuku = "13.1.5"
 healthConnect = "1.1.0"
 # The Samsung Health Data SDK's dependencies (the SDK itself is a local AAR, app/libs).
 gson = "2.13.2"
+junit = "4.13.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -45,6 +46,7 @@ shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref
 health-connect-client = { group = "androidx.health.connect", name = "connect-client", version.ref = "healthConnect" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kotlin-parcelize-runtime = { group = "org.jetbrains.kotlin", name = "kotlin-parcelize-runtime", version.ref = "kotlin" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

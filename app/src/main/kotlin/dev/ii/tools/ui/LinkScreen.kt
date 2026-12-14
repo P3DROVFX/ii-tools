@@ -511,7 +511,10 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
         item { GroupHeader(stringResource(R.string.second_title)) }
         item {
             val sp = screenPrefs ?: ScreenPrefs()
+            val mirrorTabletPrefs by SecondScreen.mirrorTabletPrefs.collectAsStateWithLifecycle()
             val hasScreenWifi = shell?.caps?.contains("screenWifi") == true
+            val hasScreenTools = shell?.caps?.contains("screenTools") == true
+            val pcId = pc?.id
             CardGroup {
                 if (hasScreenWifi) {
                     ToolBlock {
@@ -526,6 +529,11 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
                 ToolBlock {
                     ScreenOrientationChoice(sp.orient) {
                         SecondScreen.setPrefs(ctx, sp.copy(orient = it))
+                    }
+                    if (pcId != null && hasScreenTools) {
+                        ScreenMirrorTabletChoice(mirrorTabletPrefs[pcId] ?: "ask") {
+                            SecondScreen.setMirrorTabletPref(ctx, pcId, it)
+                        }
                     }
                 }
             }
