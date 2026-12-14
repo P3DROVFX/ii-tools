@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Offline dictation in Mirror and Extend:** tap the toolbar microphone to type into
+  the focused PC field over USB or Wi-Fi. Choose Android recognition
+  or download Whisper Small Q5 separately (190 MB). Both run on the phone. Includes
+  language search, automatic detection and progressive insertion into the PC field.
+- **Remote keyboard:** the updated helper uses physical keycodes for letters, editing keys
+  and shortcuts so clients ignoring a custom keymap no longer type a sequence of digits.
+
 ## 1.6.2
 
 - **ii link over USB:** with the phone on a USB cable and USB debugging allowed, the shell's

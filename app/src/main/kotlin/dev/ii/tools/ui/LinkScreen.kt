@@ -119,6 +119,7 @@ private data class SettingsState(
     val copyService: Boolean,
     val battery: Boolean,
     val overlay: Boolean,
+    val microphone: Boolean,
 )
 
 /**
@@ -160,6 +161,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
             copyService = ClipWatchService.isEnabled(ctx),
             battery = LinkHub.batteryUnrestricted(),
             overlay = Mic.canStartFromBackground(ctx),
+            microphone = Mic.hasPermission(ctx),
         )
     }
     var s by remember { mutableStateOf(read()) }
@@ -206,6 +208,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
         s = read()
         Gallery.onPermissionChanged(ctx)
     }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { s = read() }
     val askPost = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { s = read() }
     val askFiles = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { s = read() }
     // Optional, for the home screen widgets: they redraw with what was granted.
@@ -266,7 +269,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
     val logSummary by AppLog.summary.collectAsStateWithLifecycle()
     val machines by LinkHub.machines.collectAsStateWithLifecycle()
     val missing = listOf(
-        s.listener, s.post, s.phone, s.contacts, s.bluetooth, calendarOk, calWrite, s.photos, s.gallery, s.files, s.usageAccess, !s.restricted, s.copyService, s.battery, s.overlay, network.granted, cameraPerm.granted,
+        s.listener, s.post, s.phone, s.contacts, s.bluetooth, calendarOk, calWrite, s.photos, s.gallery, s.files, s.usageAccess, !s.restricted, s.copyService, s.battery, s.overlay, network.granted, cameraPerm.granted, s.microphone,
     ).count { !it }
 
     ToolScaffold(
@@ -345,6 +348,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
                 }
                 PermissionRow(stringResource(R.string.perm_usage), stringResource(R.string.perm_usage_body), R.drawable.rounded_schedule, s.usageAccess) {
                     ctx.startActivity(PhoneUsage.permissionIntent(ctx))
+                }
+                PermissionRow(stringResource(R.string.perm_mic), stringResource(R.string.perm_mic_body), R.drawable.rounded_mic, s.microphone) {
+                    askMic.launch(Manifest.permission.RECORD_AUDIO)
                 }
                 PermissionRow(
                     stringResource(R.string.perm_camera),
@@ -525,6 +531,8 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
             }
         }
 
+        item { GroupHeader(stringResource(R.string.dictation_title)) }
+        item { DictationSettings() }
         item { GroupHeader(stringResource(R.string.settings_more)) }
         item {
             val blockedCount = notifApps.count { it.blocked }

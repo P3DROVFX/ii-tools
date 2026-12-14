@@ -293,6 +293,8 @@ fun SecondScreenScreen(onBack: () -> Unit) {
                 }
             }
         }
+        item { GroupHeader(stringResource(R.string.dictation_title)) }
+        item { DictationSettings() }
         item { Hint(stringResource(R.string.second_stream_hint)) }
         item { Hint(stringResource(if (hasWifi) R.string.second_wifi_hint else R.string.second_usb_hint)) }
     }
@@ -472,6 +474,9 @@ fun SecondScreenView(onDone: () -> Unit) {
     val trackpadMode = hasTouchpad && p.input == "pad"
 
     val stream = remember { arrayOfNulls<ScreenSession>(1) }
+    val dictation = rememberScreenDictation(r.token) {
+        if ((SecondScreen.state.value as? ScreenState.Ready)?.token == r.token) stream[0] else null
+    }
     // Picture ids → the PC's finger ids (0–9), kept while the finger is down.
     val ids = remember { HashMap<PointerId, Int>() }
     var keysRowOpen by remember { mutableStateOf(false) }
@@ -542,6 +547,7 @@ fun SecondScreenView(onDone: () -> Unit) {
     }
 
     fun sendKey(key: String) {
+        dictation.cancel()
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
         stream[0]?.key(key, mods.toList())
         mods.clear()
@@ -589,6 +595,7 @@ fun SecondScreenView(onDone: () -> Unit) {
                             override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
                             override fun surfaceDestroyed(h: SurfaceHolder) {
+                                dictation.cancel()
                                 stream[0]?.let {
                                     SecondScreen.detachSession(it)
                                     it.stop()
@@ -621,7 +628,12 @@ fun SecondScreenView(onDone: () -> Unit) {
                 },
             )
             Box(
-                Modifier.fillMaxSize().pointerInput(r.mode, trackpadMode) {
+                Modifier.fillMaxSize().pointerInput(dictation) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (dictation.status != null) dictation.cancel()
+                    }
+                }.pointerInput(r.mode, trackpadMode) {
                     if (trackpadMode) {
                         awaitEachGesture {
                             do {
@@ -745,6 +757,7 @@ fun SecondScreenView(onDone: () -> Unit) {
             transport = r.transport,
             bitrateMbps = p.bitrate,
             stats = stats,
+            dictation = dictation,
             typing = typing,
             keysRowOpen = keysRowOpen,
             trackpadMode = trackpadMode,
@@ -785,11 +798,11 @@ fun SecondScreenView(onDone: () -> Unit) {
                 val cur = SecondScreen.prefs(ctx).value ?: ScreenPrefs()
                 SecondScreen.setPrefs(ctx, cur.copy(input = next))
             },
-            onWorkspace = { SecondScreen.workspace(it) },
-            onWorkspaceStep = { SecondScreen.workspaceStep(it) },
-            onLauncher = { SecondScreen.launcher() },
+            onWorkspace = { dictation.cancel(); SecondScreen.workspace(it) },
+            onWorkspaceStep = { dictation.cancel(); SecondScreen.workspaceStep(it) },
+            onLauncher = { dictation.cancel(); SecondScreen.launcher() },
             onDraw = { SecondScreen.draw() },
-            onSwitch = { SecondScreen.switchNext() },
+            onSwitch = { dictation.cancel(); SecondScreen.switchNext() },
             onRotate = { SecondScreen.setOrient(if (r.orient == "portrait") "landscape" else "portrait") },
             onToggleTablet = { SecondScreen.setFamily(if (family == "tablet") "ii" else "tablet") },
             onToggleAudio = { SecondScreen.setAudio(!audioOn) },
@@ -875,7 +888,29 @@ fun SecondScreenView(onDone: () -> Unit) {
             kotlinx.coroutines.delay(1600)
             shown = null
         }
-        AnimatedVisibility(shown != null, Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
+        val voiceStatus = dictation.status
+        if (voiceStatus != null || dictation.finalText.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = cs.primaryContainer,
+                contentColor = cs.onPrimaryContainer,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.widthIn(max = 320.dp).weight(1f, fill = false).padding(start = 20.dp, top = 8.dp, bottom = 8.dp)) {
+                        if (voiceStatus != null) Text(stringResource(voiceStatus), style = Expressive.live(14.sp))
+                        val transcript = dictation.finalText.ifEmpty { dictation.preview }
+                        if (transcript.isNotEmpty()) {
+                            Text(transcript.takeLast(96), style = Expressive.title(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    IconButton(onClick = dictation::cancel) {
+                        Icon(painterResource(R.drawable.rounded_close), stringResource(R.string.cancel))
+                    }
+                }
+            }
+        }
+        AnimatedVisibility(shown != null && voiceStatus == null && dictation.finalText.isEmpty(), Modifier.align(Alignment.TopCenter).padding(top = 16.dp)) {
             Surface(shape = CircleShape, color = cs.inverseSurface, contentColor = cs.inverseOnSurface) {
                 Text(shown ?: "", style = Expressive.title(14.sp), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
@@ -935,8 +970,8 @@ fun SecondScreenView(onDone: () -> Unit) {
                     PcTyping(
                         focus = focus,
                         modsHeld = { mods.isNotEmpty() },
-                        text = { t -> stream[0]?.text(t) },
-                        key = { k -> stream[0]?.key(k, mods.toList()); mods.clear() },
+                        text = { t -> dictation.cancel(); stream[0]?.text(t) },
+                        key = { k -> dictation.cancel(); stream[0]?.key(k, mods.toList()); mods.clear() },
                     )
                 }
             }
@@ -974,6 +1009,7 @@ private fun FloatingTools(
     transport: String,
     bitrateMbps: Int,
     stats: ScreenStats?,
+    dictation: ScreenDictation,
     typing: Boolean,
     keysRowOpen: Boolean,
     trackpadMode: Boolean,
@@ -1178,6 +1214,16 @@ private fun FloatingTools(
                     onClick = onKeyboardTap,
                     onLongClick = onKeyboardLongPress,
                 )
+                ToolButton(
+                    icon = if (dictation.status == null) R.drawable.rounded_mic else R.drawable.rounded_mic_fill1,
+                    label = stringResource(when (dictation.status) {
+                        null -> R.string.second_dictate
+                        R.string.second_transcribing -> R.string.cancel
+                        else -> R.string.second_finish_voice
+                    }),
+                    active = dictation.status != null,
+                    onClick = { onCloseFlyout(); dictation.toggle() },
+                )
                 if (hasTouchpad) {
                     ToolButton(
                         icon = if (trackpadMode) R.drawable.rounded_touchpad_mouse else R.drawable.rounded_touch_app,
@@ -1218,7 +1264,7 @@ private fun FloatingTools(
                 ) { Icon(painterResource(R.drawable.rounded_stop), stringResource(R.string.second_stop)) }
             }
             if (vertical) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (handleFirst) {
                         handleBox()
                         if (open && !dragging) tools()
@@ -1228,7 +1274,7 @@ private fun FloatingTools(
                     }
                 }
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                     if (handleFirst) {
                         handleBox()
                         if (open && !dragging) tools()

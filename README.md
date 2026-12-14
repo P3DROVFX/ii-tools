@@ -334,6 +334,28 @@ The full contract is the shell's `scripts/iiLink/PROTOCOL.md`.
   playing on the PC (or goes to the phone alone, a switch in the PC's settings). The PC streams best with `ii-wf-recorder` (the shell's
   `scripts/wf-recorder-ii/build.sh install`): key frames and bitrate changes without
   restarting the encoder.
+  For **offline dictation** in either mode, focus a text field on the PC, tap the microphone
+  beside the keyboard and speak when *Listening…* appears. Pause or tap the mic again to
+  finish. Words appear in the focused PC field as you speak. The phone holds the last
+  word until more speech or a final result arrives. Each update appends only new text.
+  Already inserted words stay in the field even if recognition changes or you cancel
+  with ×. Keep the same field focused. Tapping the remote screen or typing stops dictation.
+  Android partial results depend on the speech service. Whisper previews cover the last
+  eight seconds and may lag, particularly during language detection. Short phrases can
+  arrive only at the end. Audio stays on the phone.
+  The helper pastes each new fragment with Ctrl+V into the focused field. It temporarily
+  offers the transcript as sensitive clipboard data and restores common clipboard formats
+  if nothing newer was copied. Protected, unsupported or large (>16 MiB) clipboard data
+  can prevent insertion. The target app must support Ctrl+V.
+  Under *Settings → Second screen dictation* or on the Second screen setup page, choose
+  automatic detection, the system language or search for a language by name.
+  Android recognition requires Android 12+ and an offline language pack. Auto switching
+  depends on the recognizer and Android 14+. Whisper uses the model's own language list
+  and considers device languages when detection is uncertain.
+  Alternatively, tap *Download Whisper* (190 MB from Hugging Face), then select *Whisper Small*.
+  The phone verifies the multilingual Q5 model before offering it. Whisper records up to
+  one minute in memory, transcribes locally and releases the model after each utterance.
+  Removing the model switches back to Android.
 - **Webcam:** the phone's camera as the PC's webcam (`/dev/videoN` via `ii_link`) over
   ii link, with lens, zoom, exposure, focus, torch and stabilisation controls, 4:3 or 16:9
   (720p or 1080p). With the loopback device it also shows up as a PipeWire camera, so apps
@@ -467,6 +489,9 @@ Optional keys: `sub`, `crit` (Live Updates short critical text), `indeterminate`
 ## Build
 
 Needs the Android SDK (`sdk.dir` in `local.properties` or `$ANDROID_HOME`) and a JDK 17+.
+The SDK Manager packages for local speech recognition are `ndk;28.2.13676358` and
+`cmake;3.31.6`. CMake fetches the SHA-256-pinned whisper.cpp source on first build.
+The speech model is downloaded separately on the phone.
 
     ./gradlew assembleDebug
     adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -503,6 +528,10 @@ it over adb.
 
 ii tools is free software under the **GNU General Public License v3.0 or later**
 (`GPL-3.0-or-later`); see [LICENSE](LICENSE).
+
+Offline dictation uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and
+the optional [Whisper Small Q5_1 weights](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small-q5_1.bin).
+Their MIT license notices are bundled under `assets/licenses/`.
 
 It reuses code from [KDE Connect Android](https://invent.kde.org/network/kdeconnect-android)
 (GPL-2.0-only OR GPL-3.0-only, taken under GPL-3.0) and

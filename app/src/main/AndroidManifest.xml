@@ -101,6 +101,9 @@
     <!-- Only with "Send workout routes" on. -->
     <uses-permission android:name="android.permission.health.READ_EXERCISE_ROUTES" />
     <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
         <package android:name="com.google.android.apps.healthdata" />
     </queries>
 

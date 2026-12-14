@@ -20,6 +20,11 @@ val samsungAar = file("libs").listFiles { f -> f.name.matches(Regex("samsung-hea
 android {
     namespace = "dev.ii.tools"
     compileSdk = 37
+    ndkVersion = libs.versions.ndk.get()
+    externalNativeBuild.cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = libs.versions.cmake.get()
+    }
 
     defaultConfig {
         applicationId = "dev.ii.tools"

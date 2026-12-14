@@ -560,9 +560,12 @@ Passador de slides (setas, laser na tela) e controle do `Teleprompter` (rolagem,
 
 ### 4.3 Ditado pelo celular · **M**
 
-Microfone do celular alimentando o `DictationService` do shell.
-
-> **Pulado (2026-11-13):** não vale o custo e o esforço.
+> **Feito (2026-12-14):** ditado offline na barra da segunda tela (espelhar e estender).
+> Reconhecimento do Android 12+ ou Whisper Small Q5 multilíngue via whisper.cpp, com
+> download opcional de 190 MB e verificação SHA-256. Idioma e motor em Configurações e
+> Segunda tela. Idioma automático, do sistema ou pesquisável. O celular transmite os
+> trechos novos por `ScreenSession.text` enquanto o usuário fala. O PC insere cada trecho
+> sem apagar o que já foi digitado. O teclado usa códigos evdev para teclas físicas.
 
 ### 4.4 Health Connect · **M**
 
@@ -1071,5 +1074,5 @@ o gargalo era o WebSocket (máscara RFC 6455 byte a byte no celular, frames de 2
 | 1 Essenciais | Controle remoto · áudio do PC · deck · controle de ligações · wallpaper · notificações pelo link |
 | 2 Baratas | QS tiles e widget · compartilhar para o shell · clipboard com imagens · dados sem ADB · Não Perturbe · Live Updates do PC · screenshot · hotspot e WoL · painel de desempenho |
 | 3 Caras e úteis | Monitor (espelhar/estender) · autenticador · presença · áudio das ligações · resto do KDE Connect · touchpad e teclado |
-| 4 Nicho | Mesa de desenho · apresentador · miniaturas · câmera própria · galeria (ditado e Health Connect pulados) |
+| 4 Nicho | Mesa de desenho · apresentador · miniaturas · câmera própria · galeria · ditado local |
 | 5 Dia a dia | Buracos da auditoria (mídia na ligação, filtro por app, pastas e ícones no deck, SMS, medição) · códigos 2FA · avisos à distância · câmera e scanner · deck por app · handoff de mídia · tempo de tela unificado · bateria · wallpaper · localização · histórico do clipboard · brilho e luz noturna · rotinas do celular → shell (com presets) · media mode de letras · microfone próprio · scrcpy sem fio · Enviar ao PC no menu de compartilhar · bateria dos periféricos Bluetooth · avisos de atualização · teclas de volume no PC · microfone sem fio sem toque · editar a home · vários PCs · fora de casa pelo Tailscale · link entre PCs (clipboard, shelf, mídia, WoL, código) · agenda do celular no Timetable · cards de controle na home · desempenho do celular no PC · HUD de jogo · foco e timers · console de voz e reunião · transferências mais rápidas |

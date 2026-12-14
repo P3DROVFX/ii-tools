@@ -1,5 +1,7 @@
 [versions]
 agp = "9.5.1"
+ndk = "28.2.13676358"
+cmake = "3.31.6"
 kotlin = "2.4.21"
 composeBom = "2026.09.00"
 # Material 3 Expressive (MaterialExpressiveTheme, wavy progress, shapes, connected buttons).
