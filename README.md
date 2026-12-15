@@ -109,8 +109,9 @@ What's planned next, in no particular order:
 - **Opus for the microphone.** An option for weak networks.
 - **iPhone and iPad web app (proposal).** Install from Safari and control the PC through
   ii link. See the [PWA plan](docs/ios-pwa.md) (in Portuguese).
-- **ii-relay (planned).** Wake your PC through a Linux server or a second Android phone
-  on your home network. See the [release plan](docs/ii-relay.md) and
+- **Dedicated Relays section (planned).** Manage Wake-on-LAN relays under Settings →
+  Connection → Relays. Move an existing relay out of the PC switcher without pairing
+  again. Wake stays on the target PC. See the [implementation plan](docs/ii-relay.md) and
   [draft setup guide](docs/ii-relay-guia.md) (in Portuguese).
 
 The long version is in [ROADMAP.md](ROADMAP.md).

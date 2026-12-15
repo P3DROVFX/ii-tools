@@ -1064,6 +1064,41 @@ o gargalo era o WebSocket (máscara RFC 6455 byte a byte no celular, frames de 2
   Settings → Conexão e na tela Enviar ao PC. Ela grava a mesma preferência e reenvia `caps`.
 - **Medir:** a vazão com e sem lane num vídeo de alguns GB, no 5 GHz.
 
+### 5.32 Mirror por toque · **L** · proposta
+
+Gestos de área e lançador, entrada opcional na Tablet Family, janelas flutuantes temporárias,
+movimento com quatro dedos e clique direito com dois. Validar a restauração do layout antes
+de automatizar a conversão. [Análise e testes](docs/controle-remoto.md#1-mirror).
+
+### 5.33 Teclado de PC · **M** · proposta
+
+Painel de teclas e combinações compartilhado entre Mirror, Extend e Touchpad, preservando o
+IME para texto. [Análise e testes](docs/controle-remoto.md#2-teclado-de-pc).
+
+### 5.34 Wear OS · **M** · proposta
+
+Tile de mídia e bloqueio via celular. Pedido de desbloqueio com confirmação biométrica no
+telefone. Autenticação independente no relógio fica fora desta estimativa.
+[Análise e testes](docs/controle-remoto.md#3-wear-os).
+
+### 5.35 iOS e iPadOS via PWA · **XL** · proposta
+
+Cliente web instalável pelo Safari, servido pelo PC. Validar HTTPS e pareamento pelo ícone
+antes de implementar áreas de trabalho, mídia, volume e bloqueio. Primeiro piloto via
+Tailscale Serve, com LAN própria como segundo caminho. Mirror fica para pesquisa separada.
+[Plano de implementação e testes](docs/ios-pwa.md).
+
+### 5.36 Área de Relays no ii tools · **M** · proposta
+
+**Primeira entrega no Android.** Em Configurações → Conexão → Relays, adicionar por QR,
+mover um servidor já pareado sem perder o vínculo, consultar status e escolher os PCs
+associados. O relay sai do seletor da Home e o botão Acordar continua automático.
+Compatível com o protótipo atual, sem atualização do servidor.
+
+**Etapas independentes (L).** Distribuir o binário Rust para Linux x86_64 e aarch64
+com serviço systemd e releases próprias. Permitir que um segundo Android atue como relay.
+[Plano técnico e critérios de release](docs/ii-relay.md) · [Guia de uso previsto](docs/ii-relay-guia.md).
+
 ---
 
 ## Resumo
