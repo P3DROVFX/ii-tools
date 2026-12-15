@@ -131,6 +131,33 @@ data class PcEntry(
     val canLink: Boolean = false,
     /** The PCs it is linked with already. */
     val linked: Set<String> = emptySet(),
+    /** True when this peer looks like a legacy wake-only relay (only `wakeRelay`, no actions). */
+    val suggestRelay: Boolean = false,
+)
+
+/** A dedicated Wake-on-LAN relay as the Relays screen lists it. */
+data class RelayEntry(
+    val pc: PairedPc,
+    val status: LinkStatus,
+    val supportsWakeAck: Boolean = false,
+)
+
+/** State of a Wake-on-LAN attempt for a target PC. */
+enum class WakeStatus {
+    SENDING,
+    REQUEST_SENT,
+    PACKET_SENT,
+    DENIED,
+    OFFLINE,
+    ONLINE,
+    FAILED,
+}
+
+data class WakeAttempt(
+    val pcKey: String,
+    val status: WakeStatus,
+    val relayName: String? = null,
+    val attemptId: Int = 0,
 )
 
 /**
@@ -173,7 +200,17 @@ internal class PcLink(pc: PairedPc?) {
     val shown = ConcurrentHashMap<String, JSONObject>()
 
     val key: String get() = pc.value?.fingerprint.orEmpty()
+    val isRelay: Boolean get() = pc.value?.isRelay == true
+    val isPc: Boolean get() = pc.value?.isPc == true
     fun has(cap: String): Boolean = socket != null && shell.value?.caps?.contains(cap) == true
+
+    /** Legacy prototype relay heuristic: only `wakeRelay` (and optional `wakeAck`), no actions or PC caps. */
+    fun looksLikeLegacyRelay(): Boolean {
+        val sh = shell.value ?: return false
+        if ("wakeRelay" !in sh.caps || sh.actions.isNotEmpty()) return false
+        val pcCaps = setOf("remote", "audio", "deck", "notifs", "phoneData", "pcMedia", "clip", "files", "gallery", "screen")
+        return sh.caps.none { it in pcCaps }
+    }
 }
 
 /**
@@ -248,30 +285,76 @@ object LinkHub {
     /** Transient participant join/leave event while VoiceScreen is open. */
     val voiceEvent: StateFlow<VoiceEvent?> = follow(null) { it.voiceEvent }
 
-    /** Every paired PC and its state, for the PC switcher. */
-    val machines: StateFlow<List<PcEntry>> = combine(links, selected) { l, s -> l to s }
+    /** Every paired controllable PC and its state, for the PC switcher (dedicated relays excluded). */
+    val machines: StateFlow<List<PcEntry>> = combine(links, selected) { l, s -> l.filter { it.isPc } to s }
         .flatMapLatest { (l, s) ->
             if (l.isEmpty()) flowOf(emptyList())
             else combine(
                 l.map { link ->
                     combine(link.pc, link.status, link.shell) { p, st, sh ->
-                        p?.let { PcEntry(it, st, link === s, sh?.caps?.contains("pcLink") == true && st is LinkStatus.Online, sh?.pcLinks.orEmpty()) }
+                        p?.takeIf { it.isPc }?.let {
+                            PcEntry(
+                                pc = it,
+                                status = st,
+                                selected = link === s,
+                                canLink = sh?.caps?.contains("pcLink") == true && st is LinkStatus.Online,
+                                linked = sh?.pcLinks.orEmpty(),
+                                suggestRelay = link.looksLikeLegacyRelay(),
+                            )
+                        }
                     }
                 },
             ) { it.filterNotNull() }
         }
         .stateIn(mirror, SharingStarted.Eagerly, emptyList())
 
+    /** Every dedicated Wake-on-LAN relay and its state, for Settings → Connection → Relays. */
+    val relays: StateFlow<List<RelayEntry>> = links
+        .flatMapLatest { l ->
+            val only = l.filter { it.isRelay }
+            if (only.isEmpty()) flowOf(emptyList())
+            else combine(
+                only.map { link ->
+                    combine(link.pc, link.status, link.shell) { p, st, sh ->
+                        p?.takeIf { it.isRelay }?.let {
+                            RelayEntry(
+                                pc = it,
+                                status = st,
+                                supportsWakeAck = sh?.caps?.contains("wakeAck") == true,
+                            )
+                        }
+                    }
+                },
+            ) { it.filterNotNull() }
+        }
+        .stateIn(mirror, SharingStarted.Eagerly, emptyList())
+
+    private val _relayPairing = MutableStateFlow<LinkStatus?>(null)
+    /** Status of an in-progress relay pairing (keeps the selected PC untouched). */
+    val relayPairing: StateFlow<LinkStatus?> = _relayPairing
+
+    private val _wakeStates = MutableStateFlow<Map<String, WakeAttempt>>(emptyMap())
+    /** Per-PC wake attempt status, keyed by target PC fingerprint. */
+    val wakeStates: StateFlow<Map<String, WakeAttempt>> = _wakeStates
+
     /** The fingerprint of the PC the home controls, if one is paired. */
-    fun selectedKey(): String? = sel?.pc?.value?.fingerprint
+    fun selectedKey(): String? = sel?.pc?.value?.takeIf { it.isPc }?.fingerprint
 
-    fun hasPairedPc(): Boolean = links.value.isNotEmpty()
+    /** Whether at least one controllable PC is paired (dedicated relays do not count). */
+    fun hasPairedPc(): Boolean = links.value.any { it.isPc }
 
-    /** The connected PCs (those that announced [cap], if given), as paired. */
+    /** Whether any peer (PC or dedicated relay) is paired. */
+    fun hasAnyPeer(): Boolean = links.value.isNotEmpty()
+
+    /** The connected controllable PCs (those that announced [cap], if given), as paired. */
     fun onlinePcs(cap: String? = null): List<PairedPc> =
         online().filter { cap == null || it.has(cap) }.mapNotNull { it.pc.value }
 
-    private fun online(): List<PcLink> = links.value.filter { it.socket != null }
+    /** Connected controllable PCs only (relays never receive phone data, notifications, clipboard, etc.). */
+    private fun online(): List<PcLink> = links.value.filter { it.isPc && it.socket != null }
+
+    /** All connected peers, including dedicated relays. */
+    private fun onlineAll(): List<PcLink> = links.value.filter { it.socket != null }
 
     @Volatile private var perfWanted = false
     @Volatile private var focusWanted = false
@@ -408,7 +491,7 @@ object LinkHub {
         ClipHistory.init(app)
         links.value = LinkPrefs.load(app).map { PcLink(it) }
         val saved = LinkPrefs.selected(app)
-        selected.value = links.value.firstOrNull { it.key == saved } ?: links.value.firstOrNull()
+        selected.value = links.value.firstOrNull { it.key == saved && it.isPc } ?: links.value.firstOrNull { it.isPc }
         scope.launch { Look.select(app, selectedKey()) }
         watchNetwork()
         UsbLink.watch(app) { onUsbChanged() }
@@ -419,12 +502,53 @@ object LinkHub {
         LinkService.sync(app)
     }
 
-    // ── Choosing the PC ───────────────────────────────────────────────────
+    // ── Choosing the PC & managing peer roles ─────────────────────────────
 
     /** The home (and every tool) controls the PC with this fingerprint from now on. */
     fun select(fingerprint: String) {
-        val link = links.value.firstOrNull { it.key == fingerprint } ?: return
+        val link = links.value.firstOrNull { it.key == fingerprint && it.isPc } ?: return
         show(link)
+    }
+
+    /**
+     * Reclassifies a paired peer between [PeerRole.PC] and [PeerRole.RELAY], preserving its
+     * token, routes and active socket. A dedicated relay never remains the selected PC.
+     */
+    fun setPeerRole(fingerprint: String, role: PeerRole) {
+        val link = links.value.firstOrNull { it.key == fingerprint } ?: return
+        val current = link.pc.value ?: return
+        if (current.role == role) return
+        val updated = current.copy(role = role)
+        synchronized(this) {
+            link.pc.value = updated
+            LinkPrefs.save(app, links.value.mapNotNull { it.pc.value })
+        }
+        if (role == PeerRole.RELAY) {
+            askers.entries.removeIf { it.value === link }
+            if (sel === link) {
+                val fallback = links.value.firstOrNull { it.isPc }
+                show(fallback)
+                if (fallback == null) LinkPrefs.select(app, null)
+            }
+        } else {
+            if (sel == null) show(link)
+            if (link.socket != null) {
+                link.socket?.send(capsMessage())
+            }
+        }
+        LinkService.sync(app)
+    }
+
+    /** Configures which PCs a dedicated relay is allowed to wake. */
+    fun setRelayTargets(fingerprint: String, allPcs: Boolean, targets: Set<String>) {
+        val link = links.value.firstOrNull { it.key == fingerprint } ?: return
+        val current = link.pc.value ?: return
+        val updated = current.copy(relayAllPcs = allPcs, relayTargets = targets)
+        if (updated == current) return
+        synchronized(this) {
+            link.pc.value = updated
+            LinkPrefs.save(app, links.value.mapNotNull { it.pc.value })
+        }
     }
 
     /** Makes [link] the controlled PC: what only that PC shows is swapped for its own. */
@@ -530,7 +654,7 @@ object LinkHub {
 
     /** The call state changed: tell every PC, opening the link for it if needed. */
     fun reportCall(state: String, name: String) {
-        if (links.value.isEmpty()) return
+        if (!hasPairedPc()) return
         dev.ii.tools.routines.Routines.onCall(state)
         sendJson(JSONObject().put("t", "call").put("state", state).put("name", name))
         if (state == "idle") release("call") else hold("call")
@@ -612,7 +736,8 @@ object LinkHub {
      */
     fun notifBurst() {
         val now = System.currentTimeMillis()
-        if (links.value.isEmpty() || (!foreground && links.value.all { now < it.quietUntil })) return
+        val pcs = links.value.filter { it.isPc }
+        if (pcs.isEmpty() || (!foreground && pcs.all { now < it.quietUntil })) return
         hold("notifs")
         burstJob?.cancel()
         burstJob = scope.launch {
@@ -670,29 +795,139 @@ object LinkHub {
         online().forEach { it.socket?.send(m) }
     }
 
-    /** Whether any connected peer can relay Wake-on-LAN (e.g. ii-wake-relay or another PC). */
+    private val nextWakeAttempt = AtomicInteger(1)
+    private data class PendingWake(val pcKey: String, val attemptId: Int, val relayName: String)
+    private val pendingWakes = ConcurrentHashMap<Int, PendingWake>()
+    private val wakeTimers = ConcurrentHashMap<String, Job>()
+
+    private fun updateWakeState(pcKey: String, attempt: WakeAttempt?) {
+        val next = _wakeStates.value.toMutableMap()
+        if (attempt == null) next.remove(pcKey) else next[pcKey] = attempt
+        _wakeStates.value = next
+    }
+
+    /** Clears any displayed wake status for [pcKey]. */
+    fun clearWakeState(pcKey: String) {
+        wakeTimers.remove(pcKey)?.cancel()
+        updateWakeState(pcKey, null)
+    }
+
+    /** Whether any connected peer can relay Wake-on-LAN for [targetFingerprint] (or any PC if null). */
     fun hasWakeRelay(excludeFingerprint: String? = null): Boolean =
-        online().any { it.key != excludeFingerprint && it.has("wakeRelay") }
+        onlineAll().any { peer ->
+            peer.key != excludeFingerprint &&
+                peer.has("wakeRelay") &&
+                (peer.isPc || excludeFingerprint == null || peer.pc.value?.allowsWakeFor(excludeFingerprint) == true)
+        }
+
+    /** Eligible relay peers (full PCs with `wakeRelay` + dedicated relays associated with [pcKey]). */
+    private fun wakeRelaysFor(pcKey: String): List<PcLink> =
+        links.value.filter { peer ->
+            peer.key != pcKey && (
+                (peer.isPc && peer.has("wakeRelay")) ||
+                    (peer.isRelay && peer.pc.value?.allowsWakeFor(pcKey) == true)
+                )
+        }
 
     /**
-     * Wakes the controlled PC (Wake-on-LAN), then keeps trying to reach it while it boots.
-     * The phone's own packet only reaches a LAN it is on; every other connected PC that
-     * can relay (on that LAN, reached over Tailscale…) sends one too.
+     * Wakes the controlled PC (or [targetKey]), sending a local WoL packet and asking
+     * eligible connected PCs and associated dedicated relays to forward it.
      */
-    suspend fun wake(): Boolean {
-        val link = sel ?: return false
-        val targets = Wake.targetsOf(app, link.key)
+    suspend fun wake(targetKey: String? = null): Boolean {
+        val link = (if (targetKey != null) links.value.firstOrNull { it.key == targetKey && it.isPc } else sel)
+            ?: return false
+        val pcKey = link.key
+        val targets = Wake.targetsOf(app, pcKey)
+        val attemptId = nextWakeAttempt.getAndIncrement()
+        wakeTimers.remove(pcKey)?.cancel()
+        updateWakeState(pcKey, WakeAttempt(pcKey, WakeStatus.SENDING, attemptId = attemptId))
+
+        // If an associated dedicated relay is offline but reachable, kick a brief reconnect
+        // before sending so a freshly opened app can wake through it without continuous scanning.
+        val allEligible = wakeRelaysFor(pcKey)
+        val offlineRelays = allEligible.filter { it.isRelay && it.socket == null && it.pc.value?.let(::reachableFromHere) == true }
+        if (offlineRelays.isNotEmpty() && allEligible.none { it.socket != null && it.has("wakeRelay") }) {
+            offlineRelays.forEach {
+                it.quietUntil = 0L
+                ensureSession(it)
+            }
+            withTimeoutOrNull(2_500) {
+                while (allEligible.none { it.socket != null && it.has("wakeRelay") }) delay(150)
+            }
+        }
+
         var relayed = false
         if (targets.length() > 0) {
-            val ask = JSONObject().put("t", "wakeFor").put("targets", targets).toString()
-            online().filter { it !== link && it.has("wakeRelay") }.forEach { relayed = it.socket?.send(ask) == true || relayed }
+            val onlineRelays = allEligible.filter { it.socket != null && it.has("wakeRelay") }
+            for (relay in onlineRelays) {
+                val ack = relay.has("wakeAck")
+                val msg = JSONObject().put("t", "wakeFor").put("targets", targets)
+                var reqId: Int? = null
+                if (ack) {
+                    reqId = nextId.getAndIncrement()
+                    msg.put("id", reqId)
+                    pendingWakes[reqId] = PendingWake(pcKey, attemptId, relay.pc.value?.name.orEmpty())
+                }
+                val ok = relay.socket?.send(msg.toString()) == true
+                if (ok) {
+                    relayed = true
+                    touchLastSeen(relay)
+                } else if (reqId != null) {
+                    pendingWakes.remove(reqId)
+                }
+            }
         }
-        val sent = Wake.send(app, link.key) || relayed
+
+        val localSent = Wake.send(app, pcKey)
+        val sent = localSent || relayed
         if (sent) {
+            // Only overwrite if wakeResult hasn't already upgraded us to PACKET_SENT or ONLINE.
+            val cur = _wakeStates.value[pcKey]
+            if (cur == null || (cur.attemptId == attemptId && cur.status == WakeStatus.SENDING)) {
+                updateWakeState(pcKey, WakeAttempt(pcKey, WakeStatus.REQUEST_SENT, attemptId = attemptId))
+            }
             networkEpoch.value++
             if (link.session?.isActive != true) retry()
+            wakeTimers[pcKey] = scope.launch {
+                delay(35_000)
+                val now = _wakeStates.value[pcKey]
+                if (now != null && now.attemptId == attemptId &&
+                    (now.status == WakeStatus.SENDING || now.status == WakeStatus.REQUEST_SENT || now.status == WakeStatus.PACKET_SENT)
+                ) {
+                    updateWakeState(pcKey, now.copy(status = WakeStatus.OFFLINE))
+                }
+                pendingWakes.entries.removeIf { it.value.attemptId == attemptId }
+            }
+        } else {
+            pendingWakes.entries.removeIf { it.value.attemptId == attemptId }
+            updateWakeState(pcKey, WakeAttempt(pcKey, WakeStatus.FAILED, attemptId = attemptId))
         }
         return sent
+    }
+
+    private fun onWakeResult(link: PcLink, reqId: Int, status: String) {
+        touchLastSeen(link)
+        val pending = pendingWakes.remove(reqId) ?: return
+        val cur = _wakeStates.value[pending.pcKey] ?: return
+        // Ignore late or superseded responses, and never downgrade an already online PC.
+        if (cur.attemptId != pending.attemptId || cur.status == WakeStatus.ONLINE) return
+        when (status) {
+            "sent" -> updateWakeState(pending.pcKey, cur.copy(status = WakeStatus.PACKET_SENT, relayName = pending.relayName))
+            "denied" -> if (cur.status != WakeStatus.PACKET_SENT) {
+                updateWakeState(pending.pcKey, cur.copy(status = WakeStatus.DENIED, relayName = pending.relayName))
+            }
+            "invalid", "rate_limited", "failed" -> if (cur.status == WakeStatus.SENDING) {
+                updateWakeState(pending.pcKey, cur.copy(status = WakeStatus.FAILED, relayName = pending.relayName))
+            }
+        }
+    }
+
+    private fun touchLastSeen(link: PcLink) {
+        val pc = link.pc.value ?: return
+        val now = System.currentTimeMillis()
+        if (now - pc.lastSeenAt < 10_000L) return
+        link.pc.value = pc.copy(lastSeenAt = now)
+        LinkPrefs.save(app, links.value.mapNotNull { it.pc.value })
     }
 
     /** The ports the paired PCs announce themselves on ([PcBeacon]). */
@@ -768,15 +1003,32 @@ object LinkHub {
     /** The PC being paired, shown on the home while it runs; and the one to go back to if it fails. */
     @Volatile private var pairing: PcLink? = null
     @Volatile private var beforePairing: PcLink? = null
+    @Volatile private var relayPairingJob: Job? = null
 
-    /** Pairs one more PC (or the same one again), which the home then controls. */
-    fun pair(uri: PairingUri) {
+    /**
+     * Pairs one more peer (or the same one again). When [asRelay] is true, the currently
+     * selected PC is never touched (even on cancel or error) and the peer is stored as [PeerRole.RELAY].
+     */
+    fun pair(uri: PairingUri, asRelay: Boolean = false) {
+        if (asRelay) {
+            relayPairingJob?.cancel()
+            _relayPairing.value = LinkStatus.Pairing
+            relayPairingJob = scope.launch { runRelayPairing(uri) }
+            return
+        }
         pairing?.let(::discardPairing)
         val link = PcLink(null)
         pairing = link
-        beforePairing = sel?.takeIf { it.pc.value != null } ?: beforePairing
+        beforePairing = sel?.takeIf { it.pc.value != null && it.isPc } ?: beforePairing
         show(link)
         link.session = scope.launch { runPairing(link, uri) }
+    }
+
+    /** Dismisses an in-progress or failed relay pairing without affecting the selected PC. */
+    fun cancelRelayPairing() {
+        relayPairingJob?.cancel()
+        relayPairingJob = null
+        _relayPairing.value = null
     }
 
     private fun discardPairing(link: PcLink) {
@@ -789,7 +1041,7 @@ object LinkHub {
     fun cancelPairing() {
         val link = pairing ?: return
         discardPairing(link)
-        if (sel === link) show(beforePairing?.takeIf { it in links.value } ?: links.value.firstOrNull())
+        if (sel === link) show(beforePairing?.takeIf { it in links.value && it.isPc } ?: links.value.firstOrNull { it.isPc })
         beforePairing = null
     }
 
@@ -819,21 +1071,22 @@ object LinkHub {
         clearShell(link)
         link.status.value = LinkStatus.Unpaired
         if (sel === link) {
-            show(links.value.firstOrNull())
-            if (sel == null) LinkPrefs.select(app, null)
+            val nextPc = links.value.firstOrNull { it.isPc }
+            show(nextPc)
+            if (nextPc == null) LinkPrefs.select(app, null)
         }
         if (links.value.isEmpty()) holds.clear()
         LinkService.sync(app)
     }
 
     /** A pairing link that arrived before the network permission did. */
-    private var pendingPairing: PairingUri? = null
+    private var pendingPairing: Pair<PairingUri, Boolean>? = null
 
     /** The UI got the network permission: carry on with whatever was waiting for it. */
     fun onPermissionGranted() {
-        val uri = pendingPairing
+        val pending = pendingPairing
         pendingPairing = null
-        if (uri != null) return pair(uri)
+        if (pending != null) return pair(pending.first, pending.second)
         links.value.forEach { link ->
             endSession(link)
             if (foreground) {
@@ -843,10 +1096,83 @@ object LinkHub {
         }
     }
 
+    private suspend fun runRelayPairing(uri: PairingUri) {
+        if (!hasNetworkPermission(app) && !UsbLink.isUp()) {
+            pendingPairing = uri to true
+            _relayPairing.value = LinkStatus.Offline(LinkProblem.NO_PERMISSION)
+            return
+        }
+        _relayPairing.value = LinkStatus.Pairing
+        val link = PcLink(null)
+        val client = clientFor(uri.fingerprint)
+        val hello = JSONObject()
+            .put("t", "pair")
+            .put("secret", uri.secret)
+            .put("name", deviceName())
+            .put("model", Build.MODEL)
+        val tried = mutableListOf<Session>()
+        val hosts = when {
+            !UsbLink.isUp() -> uri.hosts
+            !hasNetworkPermission(app) -> listOf(UsbLink.HOST)
+            else -> listOf(UsbLink.HOST) + uri.hosts.filter { it != UsbLink.HOST }
+        }
+        for (host in hosts) {
+            val s = open(client, host, uri.port, link)
+            tried += s
+            s.ws.send(hello.toString())
+            val reply = withTimeoutOrNull(6_000) { s.first.await() }
+            s.ws.close(1000, null)
+            when (reply?.optString("t")) {
+                "paired" -> {
+                    val existing = links.value.firstOrNull { it.key == uri.fingerprint }?.pc?.value
+                    val relay = PairedPc(
+                        id = reply.getString("id"),
+                        token = reply.getString("token"),
+                        fingerprint = uri.fingerprint,
+                        hosts = (listOf(host) + uri.hosts.filter { it != host }).filter { !Tailnet.isTailnet(it) && !UsbLink.isUsb(it) },
+                        port = uri.port,
+                        name = reply.optString("name").ifEmpty { uri.pcName },
+                        tailnet = uri.hosts.filter { Tailnet.isTailnet(it) },
+                        role = PeerRole.RELAY,
+                        relayAllPcs = existing?.relayAllPcs ?: true,
+                        relayTargets = existing?.relayTargets ?: emptySet(),
+                        lastSeenAt = System.currentTimeMillis(),
+                    )
+                    synchronized(this) {
+                        links.value.firstOrNull { it.key == relay.fingerprint }?.let { old ->
+                            old.session?.cancel()
+                            old.socket?.close(1000, null)
+                            old.socket = null
+                            clearShell(old)
+                            askers.entries.removeIf { it.value === old }
+                            links.value = links.value - old
+                            if (sel === old) show(links.value.firstOrNull { it.isPc })
+                        }
+                        link.pc.value = relay
+                        link.status.value = LinkStatus.Connecting
+                        links.value = links.value + link
+                        LinkPrefs.save(app, links.value.mapNotNull { it.pc.value })
+                    }
+                    _relayPairing.value = null
+                    relayPairingJob = null
+                    if (staysConnected()) holds.add(ALWAYS)
+                    LinkService.sync(app)
+                    ensureSession(link)
+                    return
+                }
+                "authErr" -> {
+                    _relayPairing.value = LinkStatus.Offline(LinkProblem.PAIRING_FAILED)
+                    return
+                }
+            }
+        }
+        _relayPairing.value = LinkStatus.Offline(LinkProblem.UNREACHABLE, failure(tried, hosts, uri.port))
+    }
+
     private suspend fun runPairing(link: PcLink, uri: PairingUri) {
         // Loopback (the USB cable) needs no local-network permission.
         if (!hasNetworkPermission(app) && !UsbLink.isUp()) {
-            pendingPairing = uri
+            pendingPairing = uri to false
             link.status.value = LinkStatus.Offline(LinkProblem.NO_PERMISSION)
             return
         }
@@ -872,6 +1198,8 @@ object LinkHub {
             s.ws.close(1000, null)
             when (reply?.optString("t")) {
                 "paired" -> {
+                    val isRelay = reply.optString("role") == "relay"
+                    val existing = links.value.firstOrNull { it.key == uri.fingerprint }?.pc?.value
                     val pc = PairedPc(
                         id = reply.getString("id"),
                         token = reply.getString("token"),
@@ -880,9 +1208,14 @@ object LinkHub {
                         port = uri.port,
                         name = reply.optString("name").ifEmpty { uri.pcName },
                         tailnet = uri.hosts.filter { Tailnet.isTailnet(it) },
+                        role = if (isRelay) PeerRole.RELAY else PeerRole.PC,
+                        relayAllPcs = existing?.relayAllPcs ?: true,
+                        relayTargets = existing?.relayTargets ?: emptySet(),
+                        lastSeenAt = System.currentTimeMillis(),
                     )
+                    val restore = beforePairing
                     synchronized(this) {
-                        // Pairing a PC again replaces its old pairing.
+                        // Pairing a peer again replaces its old pairing.
                         links.value.firstOrNull { it.key == pc.fingerprint }?.let { old ->
                             old.session?.cancel()
                             old.socket?.close(1000, null)
@@ -897,7 +1230,16 @@ object LinkHub {
                         beforePairing = null
                         links.value = links.value + link
                         LinkPrefs.save(app, links.value.mapNotNull { it.pc.value })
-                        if (sel === link) LinkPrefs.select(app, pc.fingerprint)
+                        if (isRelay) {
+                            // A dedicated relay never becomes the selected PC.
+                            if (sel === link) {
+                                val back = restore?.takeIf { it in links.value && it.isPc } ?: links.value.firstOrNull { it.isPc }
+                                show(back)
+                                if (back == null) LinkPrefs.select(app, null)
+                            }
+                        } else if (sel === link) {
+                            LinkPrefs.select(app, pc.fingerprint)
+                        }
                     }
                     if (staysConnected()) holds.add(ALWAYS)
                     LinkService.sync(app)
@@ -1086,16 +1428,31 @@ object LinkHub {
             when (reply?.optString("t")) {
                 "authOk" -> {
                     if (host != pc.hosts.firstOrNull()) remember(link, host)
+                    touchLastSeen(link)
                     val upAt = android.os.SystemClock.elapsedRealtime()
                     link.upAt = upAt
                     LinkStats.connected(pc.name.ifEmpty { "PC" }, host)
                     link.unpairedByPc = false
                     link.socket = s.ws
                     link.status.value = LinkStatus.Online(host)
-                    if (link === sel) Symbols.flush()
-                    s.ws.send(capsMessage())
-                    CallWatcher.current()?.let { (state, name) ->
-                        s.ws.send(JSONObject().put("t", "call").put("state", state).put("name", name).toString())
+                    if (link.isPc) {
+                        // Confirm any in-flight Wake-on-LAN attempt: only authenticated PC connection confirms online.
+                        val wake = _wakeStates.value[link.key]
+                        if (wake != null && wake.status != WakeStatus.ONLINE) {
+                            wakeTimers.remove(link.key)?.cancel()
+                            updateWakeState(link.key, wake.copy(status = WakeStatus.ONLINE))
+                            wakeTimers[link.key] = scope.launch {
+                                delay(6_000)
+                                if (_wakeStates.value[link.key]?.attemptId == wake.attemptId) {
+                                    updateWakeState(link.key, null)
+                                }
+                            }
+                        }
+                        if (link === sel) Symbols.flush()
+                        s.ws.send(capsMessage())
+                        CallWatcher.current()?.let { (state, name) ->
+                            s.ws.send(JSONObject().put("t", "call").put("state", state).put("name", name).toString())
+                        }
                     }
                     try {
                         s.closed.await()
@@ -1346,6 +1703,7 @@ object LinkHub {
             "file" -> startFile(link, m)
             "lane" -> link.lanes.remove(m.optInt("id"))?.complete(m.optString("token"))
             "hello" -> {
+                touchLastSeen(link)
                 val actions = m.optJSONArray("actions")
                 val list = buildList {
                     if (actions != null) for (i in 0 until actions.length()) {
@@ -1353,10 +1711,12 @@ object LinkHub {
                         add(ShellAction(a.optString("id"), a.optString("name"), a.optString("icon"), a.optBoolean("toggle")))
                     }
                 }
-                Wake.remember(app, link.key, m.optJSONArray("wake"))
-                // Connected with the screen off (a reconnect in the pocket): quiet from the start.
-                if (screenOff && m.optJSONArray("caps")?.let { c -> (0 until c.length()).any { c.optString(it) == "quiet" } } == true) {
-                    link.socket?.send(quietMessage())
+                if (link.isPc) {
+                    Wake.remember(app, link.key, m.optJSONArray("wake"))
+                    // Connected with the screen off (a reconnect in the pocket): quiet from the start.
+                    if (screenOff && m.optJSONArray("caps")?.let { c -> (0 until c.length()).any { c.optString(it) == "quiet" } } == true) {
+                        link.socket?.send(quietMessage())
+                    }
                 }
                 // A shell from before routes says nothing: what the QR code carried stays.
                 m.optJSONArray("routes")?.let { learnRoutes(link, it) }
@@ -1368,12 +1728,13 @@ object LinkHub {
                     actions = list,
                     pcLinks = buildSet { if (pcLinks != null) for (i in 0 until pcLinks.length()) add(pcLinks.optString(i)) },
                 )
-                // A PC that renamed itself shows the new name in the switcher.
+                // A peer that renamed itself shows the new name.
                 val name = m.optString("name")
                 link.pc.value?.takeIf { name.isNotEmpty() && it.name != name }?.let {
                     link.pc.value = it.copy(name = name)
                     LinkPrefs.save(app, links.value.mapNotNull { l -> l.pc.value })
                 }
+                if (link.isRelay) return
                 if (link.has("phoneData")) PhoneData.onLinkConnected(app)
                 if (link.has("dnd")) DndSync.report()
                 if (link.has("media")) PhoneMedia.sendAll()
@@ -1396,6 +1757,9 @@ object LinkHub {
                     readyCallbacks.forEach { it() }
                     readyCallbacks.clear()
                 }
+            }
+            "wakeResult" -> {
+                if (m.has("id")) onWakeResult(link, m.optInt("id"), m.optString("status"))
             }
             "state" -> {
                 val on = m.optJSONArray("on")

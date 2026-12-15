@@ -736,6 +736,14 @@
             android:exported="false" />
 
         <activity
+            android:name=".RelaysActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".RelayServerActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".wear.WearUnlockActivity"
             android:exported="false"
             android:excludeFromRecents="true"

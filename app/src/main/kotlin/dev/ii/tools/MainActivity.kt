@@ -41,6 +41,8 @@ import dev.ii.tools.ui.PcLinkScreen
 import dev.ii.tools.ui.PerfScreen
 import dev.ii.tools.ui.PhoneDataScreen
 import dev.ii.tools.ui.CalendarScreen
+import dev.ii.tools.ui.RelayServerScreen
+import dev.ii.tools.ui.RelaysScreen
 import dev.ii.tools.ui.RemoteScreen
 import dev.ii.tools.ui.ShareScreen
 import dev.ii.tools.ui.ShotsScreen
@@ -97,6 +99,8 @@ private fun activityFor(dest: Dest): Class<out ScreenActivity> = when (dest) {
     Dest.ROUTINES -> RoutinesActivity::class.java
     Dest.MEDIA_MODE -> MediaModeActivity::class.java
     Dest.UPDATE -> UpdateActivity::class.java
+    Dest.RELAYS -> RelaysActivity::class.java
+    Dest.RELAY_SERVER -> RelayServerActivity::class.java
 }
 
 /** The home: a dashboard of the PC, or pairing when there is none. */
@@ -530,4 +534,14 @@ class MediaModeActivity : ScreenActivity() {
 class WearActivity : ScreenActivity() {
     @Composable
     override fun Screen() = WearScreen(onBack = ::finish)
+}
+
+class RelaysActivity : ScreenActivity() {
+    @Composable
+    override fun Screen() = RelaysScreen(onBack = ::finish, onOpen = ::open)
+}
+
+class RelayServerActivity : ScreenActivity() {
+    @Composable
+    override fun Screen() = RelayServerScreen(onBack = ::finish)
 }
