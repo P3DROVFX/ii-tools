@@ -30,8 +30,8 @@ android {
         applicationId = "dev.ii.tools"
         minSdk = 28 // Android 9+ (Material You dynamic colour on 12+)
         targetSdk = 37
-        versionCode = (findProperty("iiVersionCode") as String?)?.toIntOrNull() ?: 10602 // major * 10000 + minor * 100 + patch
-        versionName = "1.6.2"
+        versionCode = (findProperty("iiVersionCode") as String?)?.toIntOrNull() ?: 10700 // major * 10000 + minor * 100 + patch
+        versionName = "1.7.0"
         buildConfigField("boolean", "SAMSUNG_HEALTH", (samsungAar != null).toString())
     }
 

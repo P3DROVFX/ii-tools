@@ -19,8 +19,8 @@ android {
         applicationId = "dev.ii.tools"
         minSdk = 30
         targetSdk = 37
-        versionCode = (findProperty("iiVersionCode") as String?)?.toIntOrNull() ?: 10602
-        versionName = "1.6.2"
+        versionCode = (findProperty("iiVersionCode") as String?)?.toIntOrNull() ?: 10700
+        versionName = "1.7.0"
     }
 
     val releaseSigning = signing("storeFile", "II_KEYSTORE_FILE")?.let { file ->

@@ -1,13 +1,30 @@
 # Changelog
 
-## Unreleased
+## 1.7.0
 
+- **Wear OS companion app (`:wear`):** new Compose watch app and ProtoLayout Tile for
+  media controls with album art, Lock and biometric-approved *Request unlock*, rotary-crown
+  volume and mute, Wake-on-LAN, and PC switching via Wear Data Layer; every watch and PC
+  starts disabled by default in *Tools → Wear OS*. Built and published alongside the phone
+  APK (`ii-tools-wear-<version>.apk`).
+- **Dedicated Relays & Android relay server mode:** *Settings → Connection → Relays* keeps
+  Wake-on-LAN relays out of the PC switcher with per-PC associations, legacy relay migration
+  without re-pairing, and live wake status feedback (`wakeAck` / `wakeResult`). Optional
+  *Use this device as a relay* mode (*Tools → Relay*) turns an Android phone into a
+  restricted TLS + WebSocket WoL relay server with QR pairing, per-client PC authorization,
+  *Only while charging*, and LAN-bound UDP broadcasts.
 - **Offline dictation in Mirror and Extend:** tap the toolbar microphone to type into
   the focused PC field over USB or Wi-Fi. Choose Android recognition
   or download Whisper Small Q5 separately (190 MB). Both run on the phone. Includes
   language search, automatic detection and progressive insertion into the PC field.
-- **Remote keyboard:** the updated helper uses physical keycodes for letters, editing keys
-  and shortcuts so clients ignoring a custom keymap no longer type a sequence of digits.
+- **Mirror gestures, Tablet mode prompt & floating window drag:** three-finger workspace
+  and launcher/dashboard swipes, two-finger local zoom, four-finger floating window drag,
+  temporary Tablet mode with mid-session restore, and temporary floating/centering of tiled
+  windows.
+- **Shared PC keyboard panel & open app switcher:** unified **Text** / **PC** keyboard in
+  Touchpad, Mirror, and Extend with one-shot/held modifiers, function and navigation keys,
+  up to four pinned shortcuts per PC, open app switcher, and physical evdev keycodes on the
+  PC helper.
 
 ## 1.6.2
 
