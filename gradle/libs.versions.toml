@@ -24,6 +24,13 @@ healthConnect = "1.1.0"
 # The Samsung Health Data SDK's dependencies (the SDK itself is a local AAR, app/libs).
 gson = "2.13.2"
 junit = "4.13.2"
+# Wear OS Data Layer (optional on phone; core transport on :wear).
+playServicesWearable = "19.0.0"
+coroutinesPlayServices = "1.10.2"
+wearCompose = "1.4.1"
+wearTiles = "1.4.1"
+wearProtolayout = "1.2.1"
+guava = "33.3.1-android"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -47,6 +54,15 @@ health-connect-client = { group = "androidx.health.connect", name = "connect-cli
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kotlin-parcelize-runtime = { group = "org.jetbrains.kotlin", name = "kotlin-parcelize-runtime", version.ref = "kotlin" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+play-services-wearable = { group = "com.google.android.gms", name = "play-services-wearable", version.ref = "playServicesWearable" }
+coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
+wear-compose-foundation = { group = "androidx.wear.compose", name = "compose-foundation", version.ref = "wearCompose" }
+wear-compose-material = { group = "androidx.wear.compose", name = "compose-material", version.ref = "wearCompose" }
+wear-tiles = { group = "androidx.wear.tiles", name = "tiles", version.ref = "wearTiles" }
+wear-protolayout = { group = "androidx.wear.protolayout", name = "protolayout", version.ref = "wearProtolayout" }
+wear-protolayout-material = { group = "androidx.wear.protolayout", name = "protolayout-material", version.ref = "wearProtolayout" }
+wear-protolayout-expression = { group = "androidx.wear.protolayout", name = "protolayout-expression", version.ref = "wearProtolayout" }
+guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

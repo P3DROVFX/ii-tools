@@ -541,6 +541,17 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
 
         item { GroupHeader(stringResource(R.string.dictation_title)) }
         item { DictationSettings() }
+        item { GroupHeader(stringResource(R.string.wear_title)) }
+        item {
+            CardGroup {
+                ToolRow(
+                    title = stringResource(R.string.wear_title),
+                    summary = stringResource(R.string.wear_settings_summary),
+                    icon = R.drawable.rounded_watch,
+                    onClick = { onOpen(Dest.WEAR) },
+                )
+            }
+        }
         item { GroupHeader(stringResource(R.string.settings_more)) }
         item {
             val blockedCount = notifApps.count { it.blocked }

@@ -94,6 +94,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.okhttp)
     implementation(libs.play.services.code.scanner)
+    implementation(libs.play.services.wearable)
+    implementation(libs.coroutines.play.services)
     implementation(libs.apache.sshd.core)
     implementation(libs.apache.sshd.sftp)
     implementation(libs.shizuku.api)

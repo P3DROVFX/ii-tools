@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ii-tools"
-include(":app")
+include(":app", ":wear")

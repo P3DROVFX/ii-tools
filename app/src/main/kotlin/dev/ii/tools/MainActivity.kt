@@ -46,6 +46,7 @@ import dev.ii.tools.ui.ShareScreen
 import dev.ii.tools.ui.ShotsScreen
 import dev.ii.tools.ui.Shared
 import dev.ii.tools.ui.WallpaperScreen
+import dev.ii.tools.ui.WearScreen
 import dev.ii.tools.ui.theme.IiToolsTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -82,6 +83,7 @@ private fun activityFor(dest: Dest): Class<out ScreenActivity> = when (dest) {
     Dest.CAMERA -> CameraActivity::class.java
     Dest.MIC -> MicActivity::class.java
     Dest.SECOND_SCREEN -> SecondScreenActivity::class.java
+    Dest.WEAR -> WearActivity::class.java
     Dest.LIVE -> LiveActivity::class.java
     Dest.NOTIFS -> NotifsActivity::class.java
     Dest.CLIPBOARD -> ClipboardActivity::class.java
@@ -523,4 +525,9 @@ class MediaModeActivity : ScreenActivity() {
 
     @Composable
     override fun Screen() = MediaModeScreen(onDone = ::finish)
+}
+
+class WearActivity : ScreenActivity() {
+    @Composable
+    override fun Screen() = WearScreen(onBack = ::finish)
 }

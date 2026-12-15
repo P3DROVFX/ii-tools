@@ -731,6 +731,25 @@
             <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
 
+        <activity
+            android:name=".WearActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".wear.WearUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".wear.WearListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/ii/wear/cmd" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".live.LiveListener"
             android:label="@string/live_title"

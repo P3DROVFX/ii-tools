@@ -670,6 +670,10 @@ object LinkHub {
         online().forEach { it.socket?.send(m) }
     }
 
+    /** Whether any connected peer can relay Wake-on-LAN (e.g. ii-wake-relay or another PC). */
+    fun hasWakeRelay(excludeFingerprint: String? = null): Boolean =
+        online().any { it.key != excludeFingerprint && it.has("wakeRelay") }
+
     /**
      * Wakes the controlled PC (Wake-on-LAN), then keeps trying to reach it while it boots.
      * The phone's own packet only reaches a LAN it is on; every other connected PC that

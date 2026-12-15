@@ -404,6 +404,15 @@ The full contract is the shell's `scripts/iiLink/PROTOCOL.md`.
   seek, plus a landscape full-screen **Media Mode** with cover-tinted backdrop,
   karaoke/synced lyrics, lyrics-only toggle, and per-100 ms sync nudge. The phone's own
   players are never echoed back.
+- **Wear OS (`:wear` module):** a Tile (ProtoLayout) and Compose watch screen for quick PC
+  controls from your wrist: PC name, connection state, previous/play-pause/next, Lock (or
+  *Request unlock* when locked), rotary-crown volume, mute and PC switching. Uses the Wear OS
+  Data Layer (`MessageClient`) through the paired phone (same `applicationId` and signing key;
+  Play Services remains optional for the rest of the phone app). Note that the Data Layer may
+  route via Google Cloud when outside Bluetooth range and does not prove physical proximity:
+  every watch and PC starts **disabled by default** in *Tools → Wear OS* (and *Settings*),
+  only strict enumerated actions are accepted, and *Request unlock* always requires biometric
+  approval on the phone within 30 seconds (no passwords are ever sent to the watch).
 - **Verification codes:** a code in a mirrored notification (SMS or app) is copied on the
   PC and shown in a popup with *Copy*; the PC reads it from the notification text, so the
   phone has nothing extra to allow. The copy is marked sensitive (no clipboard history) and
