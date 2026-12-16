@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.1
+
+- **Fix Android relay Wake-on-LAN with Tailscale active (issue #10):** falls back to an
+  unbound UDP socket when `Network.bindSocket()` is rejected by an active VPN on the relay
+  phone, handles `failed` / `invalid` / `rate_limited` `wakeResult` replies while in
+  `REQUEST_SENT` (waiting for other pending relays), and logs relay wake failures in
+  *Diagnostics & logs*.
+
 ## 1.7.0
 
 - **Wear OS companion app (`:wear`):** new Compose watch app and ProtoLayout Tile for
