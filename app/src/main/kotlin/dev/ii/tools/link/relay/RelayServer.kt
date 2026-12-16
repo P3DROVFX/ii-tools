@@ -614,7 +614,11 @@ object RelayServer {
         // Send WoL packet strictly on local Wi-Fi/Ethernet LAN (never re-relay).
         val ok = Wake.sendMacsOnLan(app, matched)
         val status = if (ok) "sent" else "failed"
-        if (ok) _state.value = _state.value.copy(lastWakeAt = now)
+        if (ok) {
+            _state.value = _state.value.copy(lastWakeAt = now)
+        } else {
+            AppLog.w("RelayServer", "wakeFor failed for peer $peerId (${matched.size} MAC(s))")
+        }
         recordResult(peerId, hasId, reqId, now, status)
         reply(status)
     }

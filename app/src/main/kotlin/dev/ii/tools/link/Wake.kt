@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import dev.ii.tools.diag.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -140,14 +141,21 @@ object Wake {
      * computing broadcasts from the local interface (never trusting requester-supplied addresses).
      */
     suspend fun sendMacsOnLan(ctx: Context, macs: Collection<String>): Boolean = withContext(Dispatchers.IO) {
-        val lan = findLanNetwork(ctx) ?: return@withContext false
+        val lan = findLanNetwork(ctx)
+        if (lan == null) {
+            AppLog.w("Wake", "sendMacsOnLan: no active Wi-Fi/Ethernet LAN network")
+            return@withContext false
+        }
         val valid = macs.mapNotNull(::normalizeMac).distinct().mapNotNull(::macToBytes)
         if (valid.isEmpty()) return@withContext false
         var sent = false
         runCatching {
             DatagramSocket().use { sock ->
                 sock.broadcast = true
-                lan.network.bindSocket(sock)
+                // VPNs like Tailscale on the relay device can reject binding to the physical
+                // Wi-Fi network (EPERM); fall back to an unbound socket like send() does.
+                runCatching { lan.network.bindSocket(sock) }
+                    .onFailure { AppLog.w("Wake", "sendMacsOnLan: bindSocket failed (${it.message}), falling back") }
                 val addresses = (lan.broadcasts + "255.255.255.255").distinct()
                 for (mac in valid) {
                     val packet = magicPacket(mac)
@@ -159,7 +167,7 @@ object Wake {
                     }
                 }
             }
-        }
+        }.onFailure { AppLog.w("Wake", "sendMacsOnLan failed: ${it.message}") }
         sent
     }
 
@@ -168,5 +176,29 @@ object Wake {
         for (i in 0 until 6) packet[i] = 0xFF.toByte()
         for (i in 0 until 16) System.arraycopy(mac, 0, packet, 6 + i * 6, 6)
         return packet
+    }
+}
+
+/**
+ * Pure state transition for a relay's `wakeResult` reply. Returns the updated [WakeAttempt],
+ * or null if the reply should be ignored (e.g. PC already online, or another relay is still pending).
+ */
+internal fun resolveWakeResult(
+    cur: WakeAttempt,
+    status: String,
+    relayName: String,
+    hasOtherPending: Boolean,
+): WakeAttempt? {
+    if (cur.status == WakeStatus.ONLINE) return null
+    return when (status) {
+        "sent" -> cur.copy(status = WakeStatus.PACKET_SENT, relayName = relayName)
+        "denied" -> if (cur.status != WakeStatus.PACKET_SENT) {
+            cur.copy(status = WakeStatus.DENIED, relayName = relayName)
+        } else null
+        "invalid", "rate_limited", "failed" ->
+            if (!hasOtherPending && (cur.status == WakeStatus.SENDING || cur.status == WakeStatus.REQUEST_SENT)) {
+                cur.copy(status = WakeStatus.FAILED, relayName = relayName)
+            } else null
+        else -> null
     }
 }

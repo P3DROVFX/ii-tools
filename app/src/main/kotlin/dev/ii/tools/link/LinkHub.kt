@@ -910,16 +910,10 @@ object LinkHub {
         val pending = pendingWakes.remove(reqId) ?: return
         val cur = _wakeStates.value[pending.pcKey] ?: return
         // Ignore late or superseded responses, and never downgrade an already online PC.
-        if (cur.attemptId != pending.attemptId || cur.status == WakeStatus.ONLINE) return
-        when (status) {
-            "sent" -> updateWakeState(pending.pcKey, cur.copy(status = WakeStatus.PACKET_SENT, relayName = pending.relayName))
-            "denied" -> if (cur.status != WakeStatus.PACKET_SENT) {
-                updateWakeState(pending.pcKey, cur.copy(status = WakeStatus.DENIED, relayName = pending.relayName))
-            }
-            "invalid", "rate_limited", "failed" -> if (cur.status == WakeStatus.SENDING) {
-                updateWakeState(pending.pcKey, cur.copy(status = WakeStatus.FAILED, relayName = pending.relayName))
-            }
-        }
+        if (cur.attemptId != pending.attemptId) return
+        val hasOtherPending = pendingWakes.values.any { it.attemptId == pending.attemptId }
+        val next = resolveWakeResult(cur, status, pending.relayName, hasOtherPending) ?: return
+        updateWakeState(pending.pcKey, next)
     }
 
     private fun touchLastSeen(link: PcLink) {
