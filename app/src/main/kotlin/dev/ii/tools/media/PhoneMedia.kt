@@ -39,7 +39,10 @@ object PhoneMedia {
     private var manager: MediaSessionManager? = null
     private val sessions = mutableMapOf<String, MediaController>()
     private val callbacks = mutableMapOf<String, MediaController.Callback>()
-    /** The track each app last sent, so the cover goes once per track. */
+    /**
+     * The track each app last sent a cover for, so the cover goes once per track. Set only
+     * once the bitmap is there: an app can publish a new track's metadata before its art.
+     */
     private val lastTrack = mutableMapOf<String, String>()
 
     private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { list -> runCatching { track(list.orEmpty()) } }
@@ -157,8 +160,10 @@ object PhoneMedia {
         webUrl(meta)?.let { m.put("url", it) }
         val trackKey = "$title\u0001$artist"
         if (lastTrack[pkg] != trackKey) {
-            lastTrack[pkg] = trackKey
-            art(meta)?.let { m.put("art", it) }
+            art(meta)?.let {
+                m.put("art", it)
+                lastTrack[pkg] = trackKey
+            }
         }
         LinkHub.sendJson(m)
     }
