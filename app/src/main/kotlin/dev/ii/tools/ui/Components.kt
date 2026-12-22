@@ -1,42 +1,75 @@
 package dev.ii.tools.ui
 
-import androidx.annotation.DrawableRes
+import androidx.collection.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Another app's launcher icon, loaded once per package. */
+/** Process-wide bounded cache for decoded Android launcher icons, shared across screens. */
+internal object AppIconCache {
+    internal const val MAX_ENTRIES = 200
+    private val cache = LruCache<String, ImageBitmap>(MAX_ENTRIES)
+
+    fun get(pkg: String): ImageBitmap? = if (pkg.isEmpty()) null else cache[pkg]
+
+    suspend fun load(
+        pkg: String,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        decode: () -> ImageBitmap?,
+    ): ImageBitmap? {
+        if (pkg.isEmpty()) return null
+        cache[pkg]?.let { return it }
+        return withContext(dispatcher) {
+            cache[pkg]?.let { return@withContext it }
+            runCatching(decode).getOrNull()?.also { cache.put(pkg, it) }
+        }
+    }
+
+    internal fun clear() {
+        cache.evictAll()
+    }
+}
+
+/** Another app's launcher icon, served from [AppIconCache] or decoded asynchronously on IO. */
 @Composable
 fun AppIcon(pkg: String, size: Dp = 40.dp) {
-    val ctx = LocalContext.current
-    val bitmap = remember(pkg) {
-        runCatching { ctx.packageManager.getApplicationIcon(pkg).toBitmap(128, 128).asImageBitmap() }.getOrNull()
+    val appCtx = LocalContext.current.applicationContext
+    val cached = AppIconCache.get(pkg)
+    val loaded by produceState<Pair<String, ImageBitmap?>?>(initialValue = null, key1 = pkg) {
+        if (cached == null) {
+            value = pkg to AppIconCache.load(pkg) {
+                appCtx.packageManager.getApplicationIcon(pkg).toBitmap(128, 128).asImageBitmap()
+            }
+        }
     }
+    val bitmap = cached ?: loaded?.takeIf { it.first == pkg }?.second
+    val shape = RoundedCornerShape(size * 0.3f)
     if (bitmap != null) {
-        Image(bitmap, contentDescription = null, modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.3f)))
+        Image(bitmap, contentDescription = null, modifier = Modifier.size(size).clip(shape))
     } else {
-        Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.3f)).background(MaterialTheme.colorScheme.surfaceVariant))
+        Box(Modifier.size(size).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant))
     }
 }
 
