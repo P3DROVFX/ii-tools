@@ -160,9 +160,13 @@ object PhoneMedia {
         webUrl(meta)?.let { m.put("url", it) }
         val trackKey = "$title\u0001$artist"
         if (lastTrack[pkg] != trackKey) {
-            art(meta)?.let {
-                m.put("art", it)
+            val cover = art(meta)
+            if (cover != null) {
+                m.put("art", cover)
                 lastTrack[pkg] = trackKey
+            } else {
+                // The PC drops the last cover with the new track: going back must send it again.
+                lastTrack.remove(pkg)
             }
         }
         LinkHub.sendJson(m)
