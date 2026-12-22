@@ -717,6 +717,10 @@ capa/cores da faixa (mesma linguagem visual do Media Mode do shell) e a letra si
 do `LyricsService.qml` (`CustomLyricsStore` / LRCLIB) rolando em destaque pelo relógio local da
 sessão (`positionAt(now)`), enviada uma única vez por troca de música (zero polling).
 
+**Fila do PC (2026-12-22): implementada**, falta testar no aparelho. Com o ii Music tocando, o card
+de mídia mostra a próxima faixa e abre a fila numa folha; o Media Mode troca a letra pela fila.
+Tocar numa linha toca aquela faixa no PC. Tópico `pcQueue`, assinado só com a fila na tela.
+
 ### 5.14 Microfone próprio no ii link · **M**
 
 > **Status (2026-11-14): implementado**, em PCM bruto (48 kHz mono s16le, 768 kbit/s) e não em
