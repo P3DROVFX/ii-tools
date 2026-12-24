@@ -7,7 +7,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme/subtitle-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset=".github/assets/readme/subtitle-light.png" />
-  <img src=".github/assets/readme/subtitle-dark.png" width="636" alt="The Android companion for the ii shell" />
+  <img src=".github/assets/readme/subtitle-dark.png" width="820" alt="The companion for the ii shell, on Android and the web" />
 </picture>
 
 <br><br>
@@ -26,11 +26,12 @@
 
 <br>
 
-**Android companion** for the [ii](https://github.com/P3DROVFX/ii-p3drovfx) Quickshell desktop,
-in place of KDE Connect: it talks to the shell over its own encrypted link (**ii link**)
-and needs nothing else on the phone or the PC. The plan is in [ROADMAP.md](ROADMAP.md).
+**Phone companion** for the [ii](https://github.com/P3DROVFX/ii-p3drovfx) Quickshell desktop,
+in place of KDE Connect: an **app on Android**, and a **web app** on iPhone, iPad and any
+device with a recent browser ([how to connect one](#web-app-iphone-ipad-and-other-devices)).
+Both talk to the shell over their own encrypted link (**ii link**). The plan is in [ROADMAP.md](ROADMAP.md).
 
-Kotlin + Jetpack Compose, Material 3 Expressive with Material You dynamic colour, in
+The Android app is Kotlin + Jetpack Compose, Material 3 Expressive with Material You dynamic colour, in
 Google Sans Flex (the ii shell's face). The home is a dashboard of the PC: its card (the
 lock, its state), what plays on it, its volume with output and input as split buttons
 (the device list opens in a bottom sheet), what it is doing live, the tools used most,
@@ -73,6 +74,73 @@ used by the QR scanner button; without them, scan the code with the camera app.
 Without a PC in reach the app still opens, shows the PC's last state and offers *Wake*
 (Wake-on-LAN) and *Retry*.
 
+## Web app: iPhone, iPad and other devices
+
+**Preview:** ii tools includes a Progressive Web App (`web/`) that runs in the browser of an
+iPhone, iPad or other device, and can be added to the Home Screen with no store install. The PC's `ii_link`
+helper serves it over HTTPS, on your home network with a certificate of its own or on your
+tailnet through Tailscale Serve.
+
+**Nothing to download from here:** the releases of this repository are the Android app only.
+The web app comes with the ii shell (its built files live in the shell's `scripts/iiLink/web`),
+so on the PC you need an up-to-date shell and its link helper, which *Settings → ii tools*
+downloads. The device opens the app from your own PC, and the only thing it installs is that
+PC's certificate.
+
+**What works now:** Home dashboard, remote control (lock, AOD, media mode, scratchpad,
+workspaces, modes, presets, power), PC audio (output/input volume, mute, device switching,
+per-app volume, EasyEffects), PC media (controls, cover, lyrics/queue), Player MP3
+(a full-screen player with synced lyrics that keeps the screen on), optional
+password unlock (off by default in the PC's settings; biometric unlock is not available
+from the web app), touchpad and keyboard, deck, presenter with laser pointer, PC
+performance, brightness and night light, timers and stopwatch, clipboard history, sending
+text, links and files up to 64 MiB, wallpaper, voice calls, second screen (mirror or
+extend, with touch and keyboard), webcam and microphone. Notifications are not in the web
+app yet. Because iOS does not allow background execution for PWAs, the connection, the
+second screen, the webcam and the microphone run only while the app is open in the
+foreground. The media features are tested with Chrome and stand-in devices, not yet on a
+real iPhone: they need WebCodecs (iOS 16.4 for video; the PC's sound needs a newer iOS
+with `AudioDecoder`), and the app says so where it is missing.
+
+**Two ways to connect**, chosen in the PC's settings:
+
+| | Home network (default) | Tailscale |
+| --- | --- | --- |
+| Works from | the same network as the PC | anywhere |
+| On the device | a certificate installed once | the Tailscale app, signed in |
+| On the PC | a name you choose | Tailscale, with HTTPS certificates on |
+| Address | `https://<name>.local:47211` | `https://<host>.<tailnet>.ts.net` |
+
+**How to set it up (home network):**
+
+1. On the PC, open *Settings → Devices & Phone → ii tools*, choose a name for the PC under
+   *iPhone, iPad and other devices* and press *Connect a device*. Keep the name: it is the
+   address devices use, and another one means installing the certificate and pairing again.
+2. Scan the QR code with the device's camera, on the same Wi-Fi. The page that opens has the
+   steps for that system, and the PC follows along. On an iPhone or iPad: download the profile,
+   install it in *Settings → Profile Downloaded*, turn it on in *Settings → General → About →
+   Certificate Trust Settings*. iOS calls it "Not Signed": that is expected, since your own PC
+   made it. To be sure it is the right one, press *Check the certificate* on the PC and
+   compare its SHA-256 with the one under *More Details* on the device.
+3. *Test connection*, then *Open ii tools*. On an iPhone or iPad, tap *•••*, *Share* and *Add to
+   Home Screen* (iOS gives a page no button for it), and open it from the icon **before
+   pairing**: iOS keeps the icon's data apart from Safari's. On Android it is Chrome's menu,
+   *Add to Home screen*; a computer can use it in a tab.
+4. Tap *Pair* and, if the PC shows the same 6-digit code, press *Yes, connect* there. Devices
+   can be revoked one by one from the PC, or forgotten from the web app's settings.
+
+The certificate is made on your PC and never leaves it for any service. It can only vouch for
+`<name>.local`, not for any other site, and the key that created it is discarded at once. To
+undo it, remove the profile (on iOS, *Settings → General → VPN & Device Management*). Guest networks,
+and routers that keep devices apart, block this mode; so does Lockdown Mode. If the PC has a
+firewall, the settings page says which ports to open (47211 and 47212 TCP, mDNS).
+
+**With Tailscale instead:** both devices on the same tailnet, **HTTPS Certificates** on in
+Tailscale's DNS settings (this publishes the PC's Tailscale host name in public certificate
+transparency logs), and your user allowed to run `tailscale serve`
+(`sudo tailscale set --operator=$USER`). Funnel is not used, and is refused on the app's port.
+Choose *Tailscale* in *More options*, press *Connect a device* and follow steps 3 and 4.
+
 ## Permissions & privacy
 
 Everything the app sends goes **only to the PC you paired**, over a TLS WebSocket with the
@@ -107,8 +175,9 @@ without the ones you refuse; that feature just stays off.
 What's planned next, in no particular order:
 
 - **Opus for the microphone.** An option for weak networks.
-- **iPhone and iPad web app (proposal).** Install from Safari and control the PC through
-  ii link. See the [PWA plan](docs/ios-pwa.md) (in Portuguese).
+- **Web app for iPhone, iPad and other devices (preview).** Open it in the browser and control the PC through
+  ii link, at home or over Tailscale. See [Web app](#web-app-iphone-ipad-and-other-devices) and the
+  [PWA contract](docs/ios-pwa-contrato.md) (in Portuguese).
 - **Dedicated Relays section (planned).** Manage Wake-on-LAN relays under Settings →
   Connection → Relays. Move an existing relay out of the PC switcher without pairing
   again. Wake stays on the target PC. See the [implementation plan](docs/ii-relay.md) and

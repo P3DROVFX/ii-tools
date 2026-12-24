@@ -1085,12 +1085,26 @@ Tile de mídia e bloqueio via celular. Pedido de desbloqueio com confirmação b
 telefone. Autenticação independente no relógio fica fora desta estimativa.
 [Análise e testes](docs/controle-remoto.md#3-wear-os).
 
-### 5.35 iOS e iPadOS via PWA · **XL** · proposta
+### 5.35 iOS e iPadOS via PWA · **XL** · prévia (Fases 1 a 3 feitas)
 
-Cliente web instalável pelo Safari, servido pelo PC. Validar HTTPS e pareamento pelo ícone
-antes de implementar áreas de trabalho, mídia, volume e bloqueio. Primeiro piloto via
-Tailscale Serve, com LAN própria como segundo caminho. Mirror fica para pesquisa separada.
-[Plano de implementação e testes](docs/ios-pwa.md).
+> **Status (2026-12-23): Fases 1 a 3 implementadas** (shell, helper `ii_link` e PWA em `web/`).
+> Servida em `127.0.0.1:47211` pelo `web.rs` e publicada em HTTPS na tailnet via Tailscale
+> Serve (`IiWebService.qml`), com pareamento por código de 6 dígitos, cookie `HttpOnly`,
+> allowlist no helper e no shell, tópico `theme` e desbloqueio por senha atrás de chave
+> própria (`iiTools.web.unlock`, desligada por padrão; `unlockBio` nunca exposto).
+> Certificado próprio (2026-12-23): sem Tailscale, em `https://<nome>.local`; pareado em iPhone real;
+> falta validar nele tela, webcam e microfone. [Contrato do certificado](docs/ios-pwa-certificado.md) ·
+> [Contrato técnico](docs/ios-pwa-contrato.md) · [Proposta original](docs/ios-pwa.md).
+
+- **Fase 1 — feita:** base HTTP/WS (`/web/v1`), pareamento e revogação, home, controle
+  remoto, áudio do PC, mídia do PC e desbloqueio por senha (opt-in).
+- **Fase 2 — feita:** touchpad, teclado, deck, apresentador, desempenho, brilho,
+  timers, área de transferência, envio de arquivos e console de voz.
+- **Fase 3 — feita, falta validar em iPhone real:** espelhar (mirror), estender (extend),
+  som do PC, webcam e microfone, por `/web/v1/{screen,camera,mic}`; Player MP3 em tela cheia. Pendente: a interface
+  do PC (`PhoneCameraService`, `PhoneMicService`, `PhoneWebcamPage`, `PhoneFooter`) ainda
+  supõe um celular Android ativo.
+- **Fase 4 — planejada:** Web Push.
 
 ### 5.36 Área de Relays no ii tools · **M** · proposta
 
