@@ -106,17 +106,14 @@ fun NotifsScreen(onBack: () -> Unit) {
         } else if (shown.isEmpty()) {
             item { Hint(stringResource(R.string.notifs_apps_no_match)) }
         } else {
-            item {
-                CardGroup {
-                    shown.forEach { app ->
-                        SwitchRow(
-                            title = app.name,
-                            checked = !app.blocked,
-                            onCheckedChange = { allow -> NotifMirror.setBlocked(ctx, app.pkg, !allow) },
-                            leading = { AppIcon(app.pkg, 40.dp) },
-                        )
-                    }
-                }
+            cardGroupItems(items = shown, key = { it.pkg }) { app, shape ->
+                SwitchRow(
+                    title = app.name,
+                    checked = !app.blocked,
+                    onCheckedChange = { allow -> NotifMirror.setBlocked(ctx, app.pkg, !allow) },
+                    leading = { AppIcon(app.pkg, 40.dp) },
+                    shape = shape,
+                )
             }
         }
     }
