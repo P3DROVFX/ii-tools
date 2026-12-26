@@ -13,6 +13,7 @@ import android.util.Base64
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.graphics.scale
 import dev.ii.tools.link.LinkHub
+import dev.ii.tools.live.LiveExtractor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -165,6 +166,7 @@ object NotifMirror {
         val pkg = sbn.packageName
         if (pkg == ownPackage || pkg.startsWith("org.kde.kdeconnect") || pkg in SYSTEM) return false
         if (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_LOCAL_ONLY) != 0) return false
+        if (LiveExtractor.isSamsungOngoingActivity(n)) return false
         if (n.category == Notification.CATEGORY_CALL || n.category == Notification.CATEGORY_TRANSPORT) return false
         if (n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return false
         val e = n.extras
@@ -390,7 +392,7 @@ object NotifMirror {
 
     // ── Icons: once per app per PC, kept there for good ───────────────────
 
-    private fun queueIcon(ctx: Context, pkg: String) {
+    internal fun queueIcon(ctx: Context, pkg: String) {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val missing = LinkHub.onlinePcs("notifs").any { pkg !in prefs.getStringSet(sentKey(it.id), emptySet()).orEmpty() }
