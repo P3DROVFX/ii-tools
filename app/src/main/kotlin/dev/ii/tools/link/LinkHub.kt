@@ -701,6 +701,7 @@ object LinkHub {
 
     /** The controlled PC can send its player's queue. */
     fun supportsPcQueue(): Boolean = sel?.has("pcQueue") == true
+    fun supportsPcMix(): Boolean = sel?.has("pcMix") == true
     fun supportsClipHistory(): Boolean = sel?.has("clipHistory") == true
 
     /** What the phone tells about itself: every connected PC gets it. */
@@ -1860,6 +1861,7 @@ object LinkHub {
                 }
             }
             "pcQueue" -> if (selected) PcQueue.update(m)
+            "pcMix" -> if (selected) dev.ii.tools.media.PcMix.onMessage(m)
             "handoff" -> dev.ii.tools.media.Handoff.onPc(app, m)
             "modeActions" -> if (selected) dev.ii.tools.routines.ModeCatalog.onMessage(app, m)
             "files" -> FileServer.command(app, m)

@@ -24,13 +24,32 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** Transition summary between this row and the next row in ii-music when the mixer is on. */
+@Immutable
+data class QueueTransition(val style: String, val bars: Int, val kind: String)
+
 /** A row of the PC's queue; [id] names the row, not the song (a song may be queued twice). */
 @Immutable
-data class QueueTrack(val id: String, val title: String, val artist: String, val length: Long, val art: String)
+data class QueueTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val length: Long,
+    val art: String,
+    val transition: QueueTransition? = null,
+)
 
 /** The rows around the current one: [index] and [start] count from the first row of the whole queue. */
 @Immutable
-data class PcQueueData(val index: Int, val total: Int, val start: Int, val more: Boolean, val items: List<QueueTrack>) {
+data class PcQueueData(
+    val index: Int,
+    val total: Int,
+    val start: Int,
+    val more: Boolean,
+    val items: List<QueueTrack>,
+    val mix: Boolean = false,
+    val playlistId: String = "",
+) {
     val current: QueueTrack? get() = items.getOrNull(index - start)
     val next: QueueTrack? get() = items.getOrNull(index - start + 1)
 
@@ -45,12 +64,28 @@ data class PcQueueData(val index: Int, val total: Int, val start: Int, val more:
         fun parse(m: JSONObject): PcQueueData? {
             if (!m.optBoolean("on")) return null
             val rows = m.optJSONArray("items") ?: return null
-            val items = List(rows.length()) { rows.getJSONObject(it) }.map {
-                QueueTrack(it.optString("id"), it.optString("title"), it.optString("artist"), it.optLong("length"), it.optString("art"))
+            val items = List(rows.length()) { rows.getJSONObject(it) }.map { row ->
+                val trObj = row.optJSONObject("tr")
+                val tr = trObj?.let {
+                    QueueTransition(
+                        style = it.optString("style", "auto"),
+                        bars = it.optInt("bars", 8),
+                        kind = it.optString("kind", "mix"),
+                    )
+                }
+                QueueTrack(row.optString("id"), row.optString("title"), row.optString("artist"), row.optLong("length"), row.optString("art"), tr)
             }
             // The rows are keyed by id on screen, where a repeated key is a crash.
             if (items.any { it.id.isEmpty() } || items.distinctBy { it.id }.size != items.size) return null
-            return PcQueueData(m.optInt("index", -1), m.optInt("total"), m.optInt("start"), m.optBoolean("more"), items)
+            return PcQueueData(
+                index = m.optInt("index", -1),
+                total = m.optInt("total"),
+                start = m.optInt("start"),
+                more = m.optBoolean("more"),
+                items = items,
+                mix = m.optBoolean("mix"),
+                playlistId = m.optString("playlistId"),
+            )
         }
     }
 }

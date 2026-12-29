@@ -52,6 +52,8 @@ data class PcPlayer(
     val track: String = "",
     /** This player shares its queue ([PcQueue]). */
     val queue: Boolean = false,
+    /** ii-music has its DJ mixer enabled ([PcMix]). */
+    val mix: Boolean = false,
 ) {
     /** Where the track is at [now] (elapsed realtime). */
     fun positionAt(now: Long): Long {
@@ -241,6 +243,7 @@ object PcMedia {
             url = m.optString("url"),
             track = track,
             queue = m.optBoolean("queue"),
+            mix = m.optBoolean("mix"),
         )
         PcLyrics.onTrackChanged(track)
         val s = session ?: MediaSession(ctx, "ii tools PC").also {

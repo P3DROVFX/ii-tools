@@ -127,6 +127,7 @@ fun QueueNextRow(contentColor: Color, onOpen: () -> Unit, modifier: Modifier = M
 @Composable
 fun QueueSheet(playing: Boolean, onDismiss: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
     val queue by PcQueue.queue.collectAsStateWithLifecycle()
     val state = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = cs.surfaceContainerHigh) {
@@ -138,6 +139,14 @@ fun QueueSheet(playing: Boolean, onDismiss: () -> Unit) {
             QueueList(
                 playing = playing,
                 colors = QueueColors(Layer.field, cs.onSurface, cs.secondaryContainer, cs.onSecondaryContainer),
+                onOpenMix = { fromId, toId ->
+                    onDismiss()
+                    ctx.startActivity(
+                        android.content.Intent(ctx, dev.ii.tools.MixEditorActivity::class.java)
+                            .putExtra(dev.ii.tools.MixEditorActivity.EXTRA_FROM_ID, fromId)
+                            .putExtra(dev.ii.tools.MixEditorActivity.EXTRA_TO_ID, toId),
+                    )
+                },
                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(topStart = Radius.row, topEnd = Radius.row)),
                 contentPadding = PaddingValues(bottom = 32.dp),
             )
@@ -158,7 +167,13 @@ fun QueuePosition(queue: PcQueueData, color: Color) {
 
 /** The rows of the queue; a tap plays that one on the PC. Asks for more as the end nears. */
 @Composable
-fun QueueList(playing: Boolean, colors: QueueColors, modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues(0.dp)) {
+fun QueueList(
+    playing: Boolean,
+    colors: QueueColors,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    onOpenMix: ((fromId: String, toId: String) -> Unit)? = null,
+) {
     val data by PcQueue.queue.collectAsStateWithLifecycle()
     var after by remember { mutableIntStateOf(QUEUE_PAGE) }
     WatchPcQueue(after)
@@ -198,18 +213,48 @@ fun QueueList(playing: Boolean, colors: QueueColors, modifier: Modifier = Modifi
     LazyColumn(modifier.fillMaxSize(), state = list, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         itemsIndexed(queue.items, key = { _, it -> it.id }, contentType = { _, _ -> "track" }) { i, track ->
             val current = track.id == currentId
-            QueueRow(
-                track = track,
-                current = current,
-                playing = current && playing,
-                played = i < queue.index - queue.start,
-                colors = colors,
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    if (current) PcMedia.command(if (playing) "pause" else "play") else PcQueue.select(track.id)
-                },
-                modifier = Modifier.animateItem(),
-            )
+            val played = i < queue.index - queue.start
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.animateItem()) {
+                QueueRow(
+                    track = track,
+                    current = current,
+                    playing = current && playing,
+                    played = played,
+                    colors = colors,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        if (current) PcMedia.command(if (playing) "pause" else "play") else PcQueue.select(track.id)
+                    },
+                )
+                // Show transition row between consecutive upcoming tracks when ii-music's mixer is enabled.
+                if (queue.mix && onOpenMix != null && !played && i + 1 < queue.items.size) {
+                    val nextTrack = queue.items[i + 1]
+                    val tr = track.transition
+                    val styleLabel = dev.ii.tools.media.MixLogic.styleLabel(tr?.style ?: "auto")
+                    val detail = when (tr?.kind) {
+                        "nomix" -> stringResource(R.string.mix_no_mix)
+                        "cut" -> stringResource(R.string.mix_hard_cut)
+                        else -> stringResource(R.string.mix_bars_short, tr?.bars ?: 8)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.row.copy(alpha = (colors.row.alpha * 0.72f).coerceAtLeast(0.08f)))
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                onOpenMix(track.id, nextTrack.id)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.rounded_tune), null, tint = colors.onRow.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
+                        Text(styleLabel, style = Expressive.title(12.sp), color = colors.onRow, maxLines = 1)
+                        Text("· $detail", style = MaterialTheme.typography.labelSmall, color = colors.onRow.copy(alpha = 0.68f), maxLines = 1)
+                    }
+                }
+            }
         }
         if (queue.beyond > 0 && after >= QUEUE_MAX) item(contentType = "more") {
             Text(

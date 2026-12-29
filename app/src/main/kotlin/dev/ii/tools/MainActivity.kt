@@ -545,6 +545,42 @@ class MediaModeActivity : ScreenActivity() {
     override fun Screen() = MediaModeScreen(onDone = ::finish)
 }
 
+/** Full-screen landscape DJ Transition Editor for ii-music's queue. */
+class MixEditorActivity : ScreenActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyImmersive()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersive()
+    }
+
+    private fun applyImmersive() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    @Composable
+    override fun Screen() = dev.ii.tools.ui.MixEditorScreen(
+        initialFromId = intent?.getStringExtra(EXTRA_FROM_ID).orEmpty(),
+        initialToId = intent?.getStringExtra(EXTRA_TO_ID).orEmpty(),
+        onClose = ::finish,
+    )
+
+    companion object {
+        const val EXTRA_FROM_ID = "from_id"
+        const val EXTRA_TO_ID = "to_id"
+    }
+}
+
 class WearActivity : ScreenActivity() {
     @Composable
     override fun Screen() = WearScreen(onBack = ::finish)
