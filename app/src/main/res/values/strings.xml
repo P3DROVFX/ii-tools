@@ -1334,4 +1334,8 @@
     <string name="relay_service_paused">ii relay paused</string>
     <string name="relay_service_body">Listening for authorized Wake-on-LAN requests</string>
     <string name="relay_service_stop">Stop relay</string>
+    <string name="tools_unavailable">Not available on this PC</string>
+    <string name="host_os_linux">Linux</string>
+    <string name="host_os_windows">Windows</string>
+    <string name="host_os_macos">macOS</string>
 </resources>

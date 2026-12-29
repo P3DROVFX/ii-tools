@@ -5,6 +5,8 @@ import { linkHub } from '../link/hub';
 import { KBD_SENTINEL, KeyboardInputTranslator, type KbdMod } from '../link/keyboard';
 import { MediaSocket, type MediaSocketState } from '../link/mediaSocket';
 import {
+  canScreenExtend,
+  canScreenMirror,
   hasCap,
   isLockedSig,
   isOnlineSig,
@@ -135,7 +137,9 @@ function getDevicePixelSize(): { w: number; h: number } {
 export default function ScreenScreen({ onBack }: { onBack: () => void }) {
   const online = isOnlineSig.value;
   const locked = isLockedSig.value;
-  const pcHasScreen = hasCap('screen') && hasCap('screenWifi');
+  const pcCanMirror = canScreenMirror();
+  const pcCanExtend = canScreenExtend();
+  const pcHasScreen = (pcCanMirror || pcCanExtend) && hasCap('screenWifi');
   const pcHasTools = hasCap('screenTools');
   const pcHasAudio = hasCap('screenAudio');
   const monitors = screenMonitorsSig.value;
@@ -149,6 +153,14 @@ export default function ScreenScreen({ onBack }: { onBack: () => void }) {
 
   const [prefs, setPrefs] = useState<ScreenPrefs>(() => loadScreenPrefs());
   const [phase, setPhase] = useState<SessionPhase>('idle');
+
+  useEffect(() => {
+    if (prefs.mode === 'extend' && !pcCanExtend && pcCanMirror) {
+      setPrefs((prev) => ({ ...prev, mode: 'mirror' }));
+    } else if (prefs.mode === 'mirror' && !pcCanMirror && pcCanExtend) {
+      setPrefs((prev) => ({ ...prev, mode: 'extend' }));
+    }
+  }, [prefs.mode, pcCanMirror, pcCanExtend]);
   const [active, setActive] = useState<ActiveSessionInfo | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [socketState, setSocketState] = useState<MediaSocketState>('closed');
@@ -962,18 +974,20 @@ export default function ScreenScreen({ onBack }: { onBack: () => void }) {
         <div class="volume-card-body">
           <Caption text={t('screenMode')} />
           <div class="media-tabs mode-tabs">
-            {(['mirror', 'extend'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                class={`media-tab ${prefs.mode === m ? 'is-active' : ''}`}
-                aria-pressed={prefs.mode === m}
-                onClick={() => updatePrefs({ mode: m })}
-              >
-                <Icon name={m === 'mirror' ? 'screen_share' : 'desktop_windows'} size={18} />
-                <span class="type-title">{m === 'mirror' ? t('screenMirror') : t('screenExtend')}</span>
-              </button>
-            ))}
+            {(['mirror', 'extend'] as const)
+              .filter((m) => (m === 'mirror' ? pcCanMirror : pcCanExtend))
+              .map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  class={`media-tab ${prefs.mode === m ? 'is-active' : ''}`}
+                  aria-pressed={prefs.mode === m}
+                  onClick={() => updatePrefs({ mode: m })}
+                >
+                  <Icon name={m === 'mirror' ? 'screen_share' : 'desktop_windows'} size={18} />
+                  <span class="type-title">{m === 'mirror' ? t('screenMirror') : t('screenExtend')}</span>
+                </button>
+              ))}
           </div>
           <p class="hint" style={{ margin: 0, color: 'inherit', opacity: 0.85 }}>
             {prefs.mode === 'mirror' ? t('screenMirrorBody') : t('screenExtendBody')}

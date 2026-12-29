@@ -91,6 +91,19 @@ export function hasCap(cap: string): boolean {
   return helloSig.value?.caps.includes(cap) ?? false;
 }
 
+export function canScreenMirror(): boolean {
+  return hasCap('screen') && (hasCap('screenMirror') || !hasCap('screenExtend'));
+}
+
+export function canScreenExtend(): boolean {
+  return hasCap('screen') && (hasCap('screenExtend') || !hasCap('screenMirror'));
+}
+
+export function supportsShareTarget(target: string): boolean {
+  const list = helloSig.value?.shareTargets;
+  return !list || list.includes(target);
+}
+
 const mediaArtCache = new Map<string, string>();
 const queueArtCache = new Map<string, string>();
 const voiceAvatarCache = new Map<string, string>();

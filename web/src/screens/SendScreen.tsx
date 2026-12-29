@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '../i18n';
 import { linkHub } from '../link/hub';
-import { hasCap, isLockedSig, isOnlineSig } from '../link/topics';
+import { hasCap, isLockedSig, isOnlineSig, supportsShareTarget } from '../link/topics';
 import {
   UploadQueueController,
   type FileDest,
@@ -139,14 +139,18 @@ export default function SendScreen({ onBack }: { onBack: () => void }) {
   };
 
   const destChoices: { id: FileDest; label: string; icon: string }[] = [
-    ...(hasShare
-      ? [
-          { id: 'downloads' as const, label: t('sendDownloads'), icon: 'download' },
-          { id: 'shelf' as const, label: t('sendShelf'), icon: 'inventory_2' },
-          { id: 'ai' as const, label: t('sendAi'), icon: 'smart_toy' },
-        ]
+    ...(hasShare && supportsShareTarget('downloads')
+      ? [{ id: 'downloads' as const, label: t('sendDownloads'), icon: 'download' }]
       : []),
-    ...(hasClip ? [{ id: 'clip' as const, label: t('sendClip'), icon: 'content_paste' }] : []),
+    ...(hasShare && supportsShareTarget('shelf')
+      ? [{ id: 'shelf' as const, label: t('sendShelf'), icon: 'inventory_2' }]
+      : []),
+    ...(hasShare && supportsShareTarget('ai')
+      ? [{ id: 'ai' as const, label: t('sendAi'), icon: 'smart_toy' }]
+      : []),
+    ...(hasClip && supportsShareTarget('clip')
+      ? [{ id: 'clip' as const, label: t('sendClip'), icon: 'content_paste' }]
+      : []),
     ...(hasWallpaper ? [{ id: 'wallpaper' as const, label: t('sendWallpaper'), icon: 'wallpaper' }] : []),
   ];
 
@@ -184,7 +188,7 @@ export default function SendScreen({ onBack }: { onBack: () => void }) {
                     data-testid="send-text-input"
                   />
                   <div class="chips-wrap">
-                    {matchedUrl && (
+                    {matchedUrl && supportsShareTarget('browser') && (
                       <FilledPill
                         text={t('sendBrowser')}
                         icon="open_in_browser"
@@ -192,31 +196,39 @@ export default function SendScreen({ onBack }: { onBack: () => void }) {
                         onClick={() => void sendText('browser')}
                       />
                     )}
-                    <TonalPill
-                      text={t('sendNote')}
-                      icon="sticky_note_2"
-                      disabled={textBusy || !text.trim()}
-                      onClick={() => void sendText('note')}
-                    />
-                    <TonalPill
-                      text={t('sendReminder')}
-                      icon="alarm"
-                      disabled={textBusy || !text.trim()}
-                      onClick={() => void sendText('reminder')}
-                    />
-                    <TonalPill
-                      text={t('sendTask')}
-                      icon="task_alt"
-                      disabled={textBusy || !text.trim()}
-                      onClick={() => void sendText('task')}
-                    />
-                    <TonalPill
-                      text={t('sendAi')}
-                      icon="smart_toy"
-                      disabled={textBusy || !text.trim()}
-                      onClick={() => void sendText('ai')}
-                    />
-                    {hasClip && (
+                    {supportsShareTarget('note') && (
+                      <TonalPill
+                        text={t('sendNote')}
+                        icon="sticky_note_2"
+                        disabled={textBusy || !text.trim()}
+                        onClick={() => void sendText('note')}
+                      />
+                    )}
+                    {supportsShareTarget('reminder') && (
+                      <TonalPill
+                        text={t('sendReminder')}
+                        icon="alarm"
+                        disabled={textBusy || !text.trim()}
+                        onClick={() => void sendText('reminder')}
+                      />
+                    )}
+                    {supportsShareTarget('task') && (
+                      <TonalPill
+                        text={t('sendTask')}
+                        icon="task_alt"
+                        disabled={textBusy || !text.trim()}
+                        onClick={() => void sendText('task')}
+                      />
+                    )}
+                    {supportsShareTarget('ai') && (
+                      <TonalPill
+                        text={t('sendAi')}
+                        icon="smart_toy"
+                        disabled={textBusy || !text.trim()}
+                        onClick={() => void sendText('ai')}
+                      />
+                    )}
+                    {hasClip && supportsShareTarget('clip') && (
                       <TonalPill
                         text={t('sendClip')}
                         icon="content_paste"

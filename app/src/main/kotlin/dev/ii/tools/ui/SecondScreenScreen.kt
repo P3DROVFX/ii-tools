@@ -163,7 +163,9 @@ fun SecondScreenScreen(onBack: () -> Unit) {
     val prefs by SecondScreen.prefs(ctx).collectAsStateWithLifecycle()
     val mirrorTabletPrefs by SecondScreen.mirrorTabletPrefs.collectAsStateWithLifecycle()
     val online = status is LinkStatus.Online && shell != null
-    val supported = shell?.caps?.contains("screen") == true
+    val canExtend = shell?.canScreenExtend == true
+    val canMirror = shell?.canScreenMirror == true
+    val supported = canExtend || canMirror
     val hasWifi = shell?.caps?.contains("screenWifi") == true
     val hasScreenTools = shell?.caps?.contains("screenTools") == true
     val ready = online && supported
@@ -219,21 +221,37 @@ fun SecondScreenScreen(onBack: () -> Unit) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val busy = s is ScreenState.Starting || s is ScreenState.Ready
-                FilledPill(
-                    stringResource(R.string.second_extend),
-                    onClick = { SecondScreen.start(ctx, "extend") },
-                    enabled = ready && !busy,
-                    icon = R.drawable.rounded_add_to_queue,
-                    modifier = Modifier.weight(1f),
-                )
-                DashedPill(
-                    stringResource(R.string.second_mirror),
-                    onClick = { if (ready && !busy) SecondScreen.start(ctx, "mirror") },
-                    icon = R.drawable.rounded_screen_share,
-                    outline = cs.outline,
-                    content = if (ready && !busy) cs.onSurface else cs.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
+                val showExtend = !online || canExtend
+                val showMirror = !online || canMirror
+                if (showExtend) {
+                    FilledPill(
+                        stringResource(R.string.second_extend),
+                        onClick = { SecondScreen.start(ctx, "extend") },
+                        enabled = ready && canExtend && !busy,
+                        icon = R.drawable.rounded_add_to_queue,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (showMirror) {
+                    if (showExtend) {
+                        DashedPill(
+                            stringResource(R.string.second_mirror),
+                            onClick = { if (ready && canMirror && !busy) SecondScreen.start(ctx, "mirror") },
+                            icon = R.drawable.rounded_screen_share,
+                            outline = cs.outline,
+                            content = if (ready && canMirror && !busy) cs.onSurface else cs.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        FilledPill(
+                            stringResource(R.string.second_mirror),
+                            onClick = { SecondScreen.start(ctx, "mirror") },
+                            enabled = ready && canMirror && !busy,
+                            icon = R.drawable.rounded_screen_share,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         }
         if (s is ScreenState.Starting || s is ScreenState.Ready) {

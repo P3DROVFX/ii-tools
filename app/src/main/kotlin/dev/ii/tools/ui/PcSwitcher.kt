@@ -217,12 +217,18 @@ private fun PcRow(entry: PcEntry, onPick: () -> Unit) {
         }
         Column(Modifier.weight(1f)) {
             Text(entry.pc.name.ifEmpty { "PC" }, style = Expressive.title(16.sp), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val osTag = when (entry.pc.os) {
+                dev.ii.tools.link.HostOs.WINDOWS -> stringResource(R.string.host_os_windows)
+                dev.ii.tools.link.HostOs.MACOS -> stringResource(R.string.host_os_macos)
+                dev.ii.tools.link.HostOs.LINUX -> null
+            }
+            val statusText = when (status) {
+                is LinkStatus.Online -> onlineLabel(status.host, withHost = false)
+                is LinkStatus.Offline -> problemText(status.problem, status.failure)
+                else -> statusLabel(status)
+            }
             Text(
-                when (status) {
-                    is LinkStatus.Online -> onlineLabel(status.host, withHost = false)
-                    is LinkStatus.Offline -> problemText(status.problem, status.failure)
-                    else -> statusLabel(status)
-                },
+                listOfNotNull(osTag, statusText).joinToString(" · "),
                 style = if (online) Expressive.live(14.sp) else MaterialTheme.typography.bodyMedium,
                 color = if (on) cs.onSecondaryContainer else cs.onSurfaceVariant,
                 maxLines = 2,

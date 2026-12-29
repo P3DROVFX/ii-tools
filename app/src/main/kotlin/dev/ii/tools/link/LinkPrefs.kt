@@ -33,6 +33,21 @@ data class PairingUri(
 /** Whether a paired peer is a controllable PC or a dedicated Wake-on-LAN relay. */
 enum class PeerRole { PC, RELAY }
 
+/** Operating system reported by the host in `hello.os` (defaults to Linux for legacy shells). */
+enum class HostOs(val wire: String) {
+    LINUX("linux"),
+    WINDOWS("windows"),
+    MACOS("macos");
+
+    companion object {
+        fun parse(value: String?): HostOs = when (value?.lowercase()) {
+            "windows", "win", "win32" -> WINDOWS
+            "macos", "darwin", "osx" -> MACOS
+            else -> LINUX
+        }
+    }
+}
+
 /** A paired peer (controllable PC or dedicated WoL relay). */
 data class PairedPc(
     val id: String,
@@ -42,6 +57,8 @@ data class PairedPc(
     val hosts: List<String>,
     val port: Int,
     val name: String,
+    /** Host operating system learned from `hello.os`, kept for offline UI context. */
+    val os: HostOs = HostOs.LINUX,
     /** Its Tailscale addresses, tried away from its LAN (the shell's `hello.routes`). */
     val tailnet: List<String> = emptyList(),
     /** Dedicated relays stay out of the PC switcher and only receive wake requests. */
@@ -98,6 +115,7 @@ object LinkPrefs {
                         hosts = o.optString("hosts").split(',').filter { it.isNotEmpty() && !Tailnet.isTailnet(it) },
                         port = o.optInt("port", 47210),
                         name = o.optString("name"),
+                        os = HostOs.parse(o.optString("os")),
                         // A QR code made with Tailscale up carried the tailnet address among the hosts.
                         tailnet = (o.optString("tailnet").split(',') + o.optString("hosts").split(','))
                             .filter { Tailnet.isTailnet(it) }.distinct(),
@@ -122,6 +140,7 @@ object LinkPrefs {
                     .put("hosts", pc.hosts.joinToString(","))
                     .put("port", pc.port)
                     .put("name", pc.name)
+                    .put("os", pc.os.wire)
                     .put("tailnet", pc.tailnet.joinToString(","))
                     .put("role", if (pc.isRelay) "relay" else "pc")
                     .put("relayAllPcs", pc.relayAllPcs)

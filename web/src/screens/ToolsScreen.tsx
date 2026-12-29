@@ -1,6 +1,6 @@
 import { t } from '../i18n';
 import { canDecodeScreen, canMic, canWebcam } from '../link/capabilities';
-import { hasCap, isLockedSig, isOnlineSig } from '../link/topics';
+import { canScreenExtend, canScreenMirror, hasCap, isLockedSig, isOnlineSig } from '../link/topics';
 import { Hint, RowGroup, ToolRow } from '../ui/Design';
 import { Icon } from '../ui/Icon';
 import type { SubScreen } from './HomeScreen';
@@ -113,7 +113,7 @@ export function ToolsScreen({ onOpen }: { onOpen: (screen: SubScreen) => void })
       title: t('toolScreen'),
       summary: screenCap.supported ? t('toolScreenSummary') : t('screenErrNoWebCodecs'),
       icon: 'desktop_windows',
-      available: hasCap('screen') && hasCap('screenWifi'),
+      available: (canScreenMirror() || canScreenExtend()) && hasCap('screenWifi'),
       supported: screenCap.supported,
     },
     {

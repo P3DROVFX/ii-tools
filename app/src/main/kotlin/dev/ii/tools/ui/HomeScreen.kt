@@ -722,16 +722,16 @@ private fun LazyListScope.dashboard(
     order.forEach { id ->
         when (id) {
             HomeCards.HERO -> item(key = HomeCards.HERO) { PcHero(pc, shell, onOpen) }
-            HomeCards.MEDIA -> item(key = HomeCards.MEDIA) { MediaCard(onOpen) }
+            HomeCards.MEDIA -> if ("pcMedia" in shell.caps) item(key = HomeCards.MEDIA) { MediaCard(onOpen) }
             HomeCards.AUDIO -> if ("audio" in shell.caps) item(key = HomeCards.AUDIO) { AudioCard(onOpen) }
-            HomeCards.LIVE -> item(key = HomeCards.LIVE) { LiveCards() }
+            HomeCards.LIVE -> if ("pcLive" in shell.caps) item(key = HomeCards.LIVE) { LiveCards() }
             HomeCards.TOOLS -> item(key = HomeCards.TOOLS) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionHeader(stringResource(R.string.tools_title), stringResource(R.string.tools_all)) { onOpen(Dest.TOOLS) }
-                    ToolsStrip(onOpen)
+                    ToolsStrip(shell, onOpen)
                 }
             }
-            HomeCards.MONITOR -> item(key = HomeCards.MONITOR) { SecondScreenCard(onOpen) }
+            HomeCards.MONITOR -> if (shell.canScreenMirror || shell.canScreenExtend) item(key = HomeCards.MONITOR) { SecondScreenCard(shell, onOpen) }
             HomeCards.CONTROLS -> if ("remote" in shell.caps && shell.actions.any { it.id != "lock" }) {
                 item(key = HomeCards.CONTROLS) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -741,19 +741,19 @@ private fun LazyListScope.dashboard(
                 }
             }
             HomeCards.DISPLAY -> if ("display" in shell.caps) item(key = HomeCards.DISPLAY) { HomeDisplay() }
-            HomeCards.WEBCAM -> item(key = HomeCards.WEBCAM) { WebcamCard(onOpen) }
+            HomeCards.WEBCAM -> if ("camera" in shell.caps) item(key = HomeCards.WEBCAM) { WebcamCard(onOpen) }
             HomeCards.PERF -> if ("perf" in shell.caps) item(key = HomeCards.PERF) { PerfCard(onOpen) }
             HomeCards.FOCUS -> if ("focus" in shell.caps) item(key = HomeCards.FOCUS) { FocusCard(onOpen) }
             HomeCards.VOICE -> if ("voice" in shell.caps && voiceEnabled) item(key = HomeCards.VOICE) { VoiceCard(onOpen) }
-            HomeCards.MIC -> item(key = HomeCards.MIC) { MicCard(onOpen) }
+            HomeCards.MIC -> if ("mic" in shell.caps) item(key = HomeCards.MIC) { MicCard(onOpen) }
             // Last by default: the PC's clipboard history, its list in a bottom sheet.
             HomeCards.CLIP -> if (clipHistory) item(key = HomeCards.CLIP) { ClipHistoryCard(onOpen) }
-            HomeCards.WORKSPACES -> if ("remote" in shell.caps) item(key = HomeCards.WORKSPACES) { WorkspacesCard(onOpen) }
-            HomeCards.MODES -> item(key = HomeCards.MODES) { ModesCard(onOpen) }
-            HomeCards.PRESETS -> if ("remote" in shell.caps) item(key = HomeCards.PRESETS) { PresetsCard(onOpen) }
-            HomeCards.TOUCHPAD -> item(key = HomeCards.TOUCHPAD) { TouchpadCard("touchpad" in shell.caps, onOpen) }
-            HomeCards.PRESENTER -> item(key = HomeCards.PRESENTER) { PresenterCard("present" in shell.caps, onOpen) }
-            HomeCards.DECK -> item(key = HomeCards.DECK) { DeckCard(onOpen) }
+            HomeCards.WORKSPACES -> if ("workspaces" in shell.caps) item(key = HomeCards.WORKSPACES) { WorkspacesCard(onOpen) }
+            HomeCards.MODES -> if ("modes" in shell.caps) item(key = HomeCards.MODES) { ModesCard(onOpen) }
+            HomeCards.PRESETS -> if ("presets" in shell.caps) item(key = HomeCards.PRESETS) { PresetsCard(onOpen) }
+            HomeCards.TOUCHPAD -> if ("touchpad" in shell.caps) item(key = HomeCards.TOUCHPAD) { TouchpadCard(true, onOpen) }
+            HomeCards.PRESENTER -> if ("present" in shell.caps) item(key = HomeCards.PRESENTER) { PresenterCard(true, onOpen) }
+            HomeCards.DECK -> if ("deck" in shell.caps) item(key = HomeCards.DECK) { DeckCard(onOpen) }
             HomeCards.POWER -> if ("power" in shell.caps) item(key = HomeCards.POWER) { PowerCard() }
         }
     }
@@ -1093,19 +1093,32 @@ private fun LiveCard(item: PcLiveItem, now: Long) {
     }
 }
 
-/** The four tools used most, each in its own shape. */
+/** The four tools used most on this host, each in its own shape. */
 @Composable
-private fun ToolsStrip(onOpen: (Dest) -> Unit) {
+private fun ToolsStrip(shell: ShellInfo?, onOpen: (Dest) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val shapes = listOf(MaterialShapes.Cookie9Sided, MaterialShapes.Cookie12Sided, MaterialShapes.Flower, MaterialShapes.Clover4Leaf)
+    val candidates = listOf(
+        Triple(Dest.TOUCHPAD, R.drawable.rounded_touch_app, R.string.touchpad_title) to "touchpad",
+        Triple(Dest.DECK, R.drawable.rounded_dashboard, R.string.deck_title) to "deck",
+        Triple(Dest.DRAW, R.drawable.rounded_draw, R.string.draw_short) to "draw",
+        Triple(Dest.PRESENTER, R.drawable.rounded_co_present, R.string.present_short) to "present",
+        Triple(Dest.CLIPBOARD, R.drawable.rounded_content_paste, R.string.clip_title) to "clip",
+        Triple(Dest.NOTIFS, R.drawable.rounded_notifications, R.string.notifs_title) to "notifs",
+        Triple(Dest.AUDIO, R.drawable.rounded_volume_up, R.string.audio_title) to "audio",
+        Triple(Dest.REMOTE, R.drawable.rounded_settings_remote, R.string.remote_short) to "remote",
+    )
+    val items = if (shell == null) {
+        candidates.take(4)
+    } else {
+        val supported = candidates.filter { (_, cap) -> cap in shell.caps }.take(4)
+        supported.ifEmpty { candidates.take(4) }
+    }
     ExpressiveCard(Layer.pane, cs.onSurface) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 18.dp)) {
-            listOf(
-                Triple(Dest.TOUCHPAD, R.drawable.rounded_touch_app, R.string.touchpad_title) to MaterialShapes.Cookie9Sided,
-                Triple(Dest.DECK, R.drawable.rounded_dashboard, R.string.deck_title) to MaterialShapes.Cookie12Sided,
-                Triple(Dest.DRAW, R.drawable.rounded_draw, R.string.draw_short) to MaterialShapes.Flower,
-                Triple(Dest.PRESENTER, R.drawable.rounded_co_present, R.string.present_short) to MaterialShapes.Clover4Leaf,
-            ).forEach { (t, shape) ->
+            items.forEachIndexed { idx, (t, _) ->
                 val (dest, icon, label) = t
+                val shape = shapes[idx % shapes.size]
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).clickable { onOpen(dest) }.padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1123,8 +1136,10 @@ private fun ToolsStrip(onOpen: (Dest) -> Unit) {
 
 /** The phone as a monitor (roadmap 3.1): Extend and Mirror start it from the home. */
 @Composable
-private fun SecondScreenCard(onOpen: (Dest) -> Unit) {
+private fun SecondScreenCard(shell: ShellInfo?, onOpen: (Dest) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val canExtend = shell == null || shell.canScreenExtend
+    val canMirror = shell == null || shell.canScreenMirror
     ExpressiveCard(cs.tertiaryContainer, cs.onTertiaryContainer, onClick = { onOpen(Dest.SECOND_SCREEN) }) {
         Ornament(MaterialShapes.Sunny, 330.dp, cs.tertiary, Alignment.TopEnd, x = 130.dp, y = (-110).dp, alpha = 0.16f)
         // Grows with its text: a larger display size makes it taller, never cut.
@@ -1143,8 +1158,16 @@ private fun SecondScreenCard(onOpen: (Dest) -> Unit) {
             }
             Text(stringResource(R.string.second_card_body), style = Expressive.live(14.sp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledPill(stringResource(R.string.second_extend), onClick = { dev.ii.tools.screen.SecondScreen.pendingMode = "extend"; onOpen(Dest.SECOND_SCREEN) }, icon = R.drawable.rounded_add_to_queue, container = cs.tertiary, content = cs.onTertiary, modifier = Modifier.weight(1f))
-                DashedPill(stringResource(R.string.second_mirror), onClick = { dev.ii.tools.screen.SecondScreen.pendingMode = "mirror"; onOpen(Dest.SECOND_SCREEN) }, icon = R.drawable.rounded_screen_share, outline = cs.onTertiaryContainer, content = cs.onTertiaryContainer, modifier = Modifier.weight(1f))
+                if (canExtend) {
+                    FilledPill(stringResource(R.string.second_extend), onClick = { dev.ii.tools.screen.SecondScreen.pendingMode = "extend"; onOpen(Dest.SECOND_SCREEN) }, icon = R.drawable.rounded_add_to_queue, container = cs.tertiary, content = cs.onTertiary, modifier = Modifier.weight(1f))
+                }
+                if (canMirror) {
+                    if (canExtend) {
+                        DashedPill(stringResource(R.string.second_mirror), onClick = { dev.ii.tools.screen.SecondScreen.pendingMode = "mirror"; onOpen(Dest.SECOND_SCREEN) }, icon = R.drawable.rounded_screen_share, outline = cs.onTertiaryContainer, content = cs.onTertiaryContainer, modifier = Modifier.weight(1f))
+                    } else {
+                        FilledPill(stringResource(R.string.second_mirror), onClick = { dev.ii.tools.screen.SecondScreen.pendingMode = "mirror"; onOpen(Dest.SECOND_SCREEN) }, icon = R.drawable.rounded_screen_share, container = cs.tertiary, content = cs.onTertiary, modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
@@ -1797,7 +1820,7 @@ private fun LazyListScope.away(pc: PairedPc, status: LinkStatus, onOpen: (Dest) 
     item(key = "awayTiles") { AwayTiles(onOpen) }
     item(key = "awayTailnet") { CardGroup { TailnetAutoRow() } }
     item(key = "toolsHeader") { SectionHeader(stringResource(R.string.tools_title), stringResource(R.string.tools_all)) { onOpen(Dest.TOOLS) } }
-    item(key = "tools") { ToolsStrip(onOpen) }
+    item(key = "tools") { ToolsStrip(null, onOpen) }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -2110,10 +2133,14 @@ private fun EditCardContent(
         HomeCards.TOOLS -> {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionHeader(stringResource(R.string.tools_title), stringResource(R.string.tools_all)) { }
-                ToolsStrip(onOpen)
+                ToolsStrip(activeShell, onOpen)
             }
         }
-        HomeCards.MONITOR -> SecondScreenCard(onOpen)
+        HomeCards.MONITOR -> {
+            val hasCap = activeShell != null && (activeShell.canScreenMirror || activeShell.canScreenExtend)
+            if (hasCap) SecondScreenCard(activeShell, onOpen)
+            else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
+        }
         HomeCards.CONTROLS -> {
             val hasCap = activeShell != null && "remote" in activeShell.caps && activeShell.actions.any { it.id != "lock" }
             if (activeShell != null && hasCap) {
@@ -2130,7 +2157,11 @@ private fun EditCardContent(
             if (hasCap) HomeDisplay(placeholder = { EditCardPlaceholder(card, stringResource(R.string.home_edit_when_active)) })
             else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
         }
-        HomeCards.WEBCAM -> WebcamCard(onOpen)
+        HomeCards.WEBCAM -> {
+            val hasCap = activeShell != null && "camera" in activeShell.caps
+            if (hasCap) WebcamCard(onOpen)
+            else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
+        }
         HomeCards.PERF -> {
             val hasCap = activeShell != null && "perf" in activeShell.caps
             if (hasCap) PerfCard(onOpen)
@@ -2146,21 +2177,33 @@ private fun EditCardContent(
             if (hasCap) VoiceCard(onOpen)
             else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
         }
-        HomeCards.MIC -> MicCard(onOpen)
+        HomeCards.MIC -> {
+            val hasCap = activeShell != null && "mic" in activeShell.caps
+            if (hasCap) MicCard(onOpen)
+            else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
+        }
         HomeCards.WORKSPACES -> {
-            val hasCap = activeShell != null && "remote" in activeShell.caps
+            val hasCap = activeShell != null && "workspaces" in activeShell.caps
             if (hasCap && workspaces != null) WorkspacesCard(onOpen)
             else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
         }
-        HomeCards.MODES -> ModesCard(onOpen)
+        HomeCards.MODES -> {
+            val hasCap = activeShell != null && "modes" in activeShell.caps
+            if (hasCap) ModesCard(onOpen)
+            else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
+        }
         HomeCards.PRESETS -> {
-            val hasCap = activeShell != null && "remote" in activeShell.caps
+            val hasCap = activeShell != null && "presets" in activeShell.caps
             if (hasCap && presets?.list?.isNotEmpty() == true) PresetsCard(onOpen)
             else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
         }
         HomeCards.TOUCHPAD -> TouchpadCard(activeShell != null && "touchpad" in activeShell.caps, onOpen)
         HomeCards.PRESENTER -> PresenterCard(activeShell != null && "present" in activeShell.caps, onOpen)
-        HomeCards.DECK -> DeckCard(onOpen)
+        HomeCards.DECK -> {
+            val hasCap = activeShell != null && "deck" in activeShell.caps
+            if (hasCap) DeckCard(onOpen)
+            else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))
+        }
         HomeCards.POWER -> {
             val hasCap = activeShell != null && "power" in activeShell.caps
             if (hasCap) PowerCard() else EditCardPlaceholder(card, editCapSummary(activeOnline, hasCap))

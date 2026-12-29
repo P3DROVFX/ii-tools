@@ -114,14 +114,31 @@ data class LinkFailure(val reason: FailReason, val hosts: List<String>, val port
 /** [toggle] actions have an on/off state the shell keeps the phone told about. */
 data class ShellAction(val id: String, val name: String, val icon: String, val toggle: Boolean)
 
-/** What the shell announced in its `hello`: what it can do right now. */
+/** What the host announced in its `hello`: what it can do right now. */
 data class ShellInfo(
     val name: String,
     val caps: Set<String>,
     val actions: List<ShellAction>,
     /** Fingerprints of the PCs this one is linked with (PC link). */
     val pcLinks: Set<String> = emptySet(),
-)
+    /** Host operating system (`hello.os`; defaults to Linux for legacy shells). */
+    val os: HostOs = HostOs.LINUX,
+    /** Optional host implementation identifier (`hello.host`, e.g. `ii-shell`, `ii-windows`). */
+    val host: String = "",
+    /** Explicit share targets (`hello.shareTargets`); null means legacy ii shell (all targets). */
+    val shareTargets: Set<String>? = null,
+) {
+    /** True when the host supports Mirror mode (legacy `screen` without mode caps enables both). */
+    val canScreenMirror: Boolean
+        get() = "screen" in caps && ("screenMirror" in caps || "screenExtend" !in caps)
+
+    /** True when the host supports Extend mode (legacy `screen` without mode caps enables both). */
+    val canScreenExtend: Boolean
+        get() = "screen" in caps && ("screenExtend" in caps || "screenMirror" !in caps)
+
+    /** Whether [target] is accepted by this host for `share`. */
+    fun supportsShareTarget(target: String): Boolean = shareTargets == null || target in shareTargets
+}
 
 /** A paired PC as the switcher lists it: its state, and whether the home controls it. */
 data class PcEntry(
@@ -1725,17 +1742,28 @@ object LinkHub {
                 m.optJSONArray("routes")?.let { learnRoutes(link, it) }
                 val caps = m.optJSONArray("caps")
                 val pcLinks = m.optJSONArray("pcLinks")
+                val shareTargetsArr = m.optJSONArray("shareTargets")
+                val os = HostOs.parse(m.optString("os"))
+                val host = m.optString("host")
                 link.shell.value = ShellInfo(
                     name = m.optString("name"),
                     caps = buildSet { if (caps != null) for (i in 0 until caps.length()) add(caps.optString(i)) },
                     actions = list,
                     pcLinks = buildSet { if (pcLinks != null) for (i in 0 until pcLinks.length()) add(pcLinks.optString(i)) },
+                    os = os,
+                    host = host,
+                    shareTargets = shareTargetsArr?.let { arr ->
+                        buildSet { for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotEmpty() }?.let(::add) }
+                    },
                 )
-                // A peer that renamed itself shows the new name.
+                // A peer that renamed itself or reported a new OS updates its saved record.
                 val name = m.optString("name")
-                link.pc.value?.takeIf { name.isNotEmpty() && it.name != name }?.let {
-                    link.pc.value = it.copy(name = name)
-                    LinkPrefs.save(app, links.value.mapNotNull { l -> l.pc.value })
+                link.pc.value?.let { current ->
+                    val updatedName = if (name.isNotEmpty()) name else current.name
+                    if (updatedName != current.name || current.os != os) {
+                        link.pc.value = current.copy(name = updatedName, os = os)
+                        LinkPrefs.save(app, links.value.mapNotNull { l -> l.pc.value })
+                    }
                 }
                 if (link.isRelay) return
                 if (link.has("phoneData")) PhoneData.onLinkConnected(app)

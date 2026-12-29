@@ -20,12 +20,17 @@ export interface ShellAction {
   toggle: boolean;
 }
 
+export type HostOs = 'linux' | 'windows' | 'macos';
+
 export interface HelloMsg {
   t: 'hello';
   v: number;
   name: string;
+  os?: HostOs;
+  host?: string;
   caps: string[];
   actions: ShellAction[];
+  shareTargets?: string[];
 }
 
 export interface StateMsg {
