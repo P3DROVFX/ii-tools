@@ -1,17 +1,26 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::backend::PlatformBackend;
 use crate::discovery::local_ipv4_addrs;
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
-use crate::protocol::{audio_msg, err_msg, hello_msg, ok_msg, pc_media_msg, state_msg, CmdErr};
+use crate::protocol::{
+    audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, hello_msg,
+    ok_msg, pc_media_msg, state_msg, CmdErr, HostEvent,
+};
+
+const MAX_WS_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct PairingWindow {
     pub secret: String,
@@ -25,6 +34,18 @@ pub struct ServerState {
     pub peers: Mutex<Vec<Peer>>,
     pub pairing: Mutex<Option<PairingWindow>>,
     pub backend: Arc<dyn PlatformBackend>,
+    pub events: broadcast::Sender<HostEvent>,
+}
+
+struct IncomingFile {
+    id: i64,
+    name: String,
+    purpose: String,
+    target: String,
+    expected_size: u64,
+    received: u64,
+    part_path: PathBuf,
+    file: File,
 }
 
 impl ServerState {
@@ -109,7 +130,9 @@ async fn handle_client(
             if !valid {
                 let code = if guard.is_none() { "not_pairing" } else { "bad_secret" };
                 let _ = ws
-                    .send(Message::Text(json!({"t":"authErr","code":code}).to_string().into()))
+                    .send(Message::Text(
+                        json!({"t":"authErr","code":code}).to_string().into(),
+                    ))
                     .await;
                 return Ok(());
             }
@@ -157,13 +180,19 @@ async fn handle_client(
                 }
                 Some(_) => {
                     let _ = ws
-                        .send(Message::Text(json!({"t":"authErr","code":"bad_token"}).to_string().into()))
+                        .send(Message::Text(
+                            json!({"t":"authErr","code":"bad_token"}).to_string().into(),
+                        ))
                         .await;
                     return Ok(());
                 }
                 None => {
                     let _ = ws
-                        .send(Message::Text(json!({"t":"authErr","code":"unknown_device"}).to_string().into()))
+                        .send(Message::Text(
+                            json!({"t":"authErr","code":"unknown_device"})
+                                .to_string()
+                                .into(),
+                        ))
                         .await;
                     return Ok(());
                 }
@@ -171,7 +200,9 @@ async fn handle_client(
         }
         _ => {
             let _ = ws
-                .send(Message::Text(json!({"t":"authErr","code":"expected_auth"}).to_string().into()))
+                .send(Message::Text(
+                    json!({"t":"authErr","code":"expected_auth"}).to_string().into(),
+                ))
                 .await;
             return Ok(());
         }
@@ -186,8 +217,10 @@ async fn handle_client(
         &local_ipv4_addrs(),
     );
     ws.send(Message::Text(hello.to_string().into())).await?;
-    ws.send(Message::Text(state_msg(state.backend.is_locked()).to_string().into()))
-        .await?;
+    ws.send(Message::Text(
+        state_msg(state.backend.is_locked()).to_string().into(),
+    ))
+    .await?;
     if let Some(audio) = state.backend.audio_state() {
         ws.send(Message::Text(audio_msg(&audio).to_string().into())).await?;
     }
@@ -198,76 +231,257 @@ async fn handle_client(
     ))
     .await?;
 
-    while let Some(frame) = ws.next().await {
-        let msg = match frame? {
-            Message::Text(txt) => serde_json::from_str::<Value>(&txt).ok(),
-            Message::Ping(p) => {
-                let _ = ws.send(Message::Pong(p)).await;
-                None
-            }
-            Message::Close(_) => break,
-            _ => None,
-        };
-        let Some(v) = msg else { continue };
-        match v.get("t").and_then(Value::as_str).unwrap_or("") {
-            "ping" => {
-                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
-                let _ = ws
-                    .send(Message::Text(json!({"t":"pong","id":id}).to_string().into()))
-                    .await;
-            }
-            "unpair" => {
-                let mut peers = state.peers.lock().await;
-                peers.retain(|p| p.id != authed_peer_id);
-                let _ = state.identity.save_peers(&peers);
-                break;
-            }
-            "cmd" => {
-                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
-                let action = v.get("a").and_then(Value::as_str).unwrap_or("");
-                let arg = v.get("arg");
-                let res = handle_cmd(state.backend.as_ref(), action, arg);
-                let reply = match res {
-                    Ok(()) => ok_msg(id),
-                    Err(e) => err_msg(id, e),
-                };
-                ws.send(Message::Text(reply.to_string().into())).await?;
+    let mut rx = state.events.subscribe();
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(60));
+    ping_interval.tick().await;
 
-                // Re-push affected state after state-changing commands.
-                if action == "lock" {
-                    ws.send(Message::Text(state_msg(state.backend.is_locked()).to_string().into()))
-                        .await?;
-                } else if matches!(action, "volume" | "mute" | "default") {
-                    if let Some(audio) = state.backend.audio_state() {
-                        ws.send(Message::Text(audio_msg(&audio).to_string().into())).await?;
+    let mut quiet = false;
+    let mut clip_history_sub = false;
+    let mut incoming: Option<IncomingFile> = None;
+
+    loop {
+        tokio::select! {
+            _ = ping_interval.tick() => {
+                if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+            ev = rx.recv() => {
+                let Ok(ev) = ev else { continue };
+                match ev {
+                    HostEvent::LockChanged(locked) => {
+                        if !quiet {
+                            let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
+                        }
                     }
-                } else if action == "pcMedia" {
-                    ws.send(Message::Text(
-                        pc_media_msg(state.backend.media_state().as_ref())
-                            .to_string()
-                            .into(),
-                    ))
-                    .await?;
+                    HostEvent::AudioChanged(audio) => {
+                        if !quiet {
+                            let _ = ws.send(Message::Text(audio_msg(&audio).to_string().into())).await;
+                        }
+                    }
+                    HostEvent::MediaChanged(media) => {
+                        // PC media updates reach the lockscreen even while quiet.
+                        let _ = ws.send(Message::Text(pc_media_msg(media.as_ref()).to_string().into())).await;
+                    }
+                    HostEvent::ClipboardText(text) => {
+                        if !quiet {
+                            let _ = ws.send(Message::Text(clip_text_msg(&text).to_string().into())).await;
+                        }
+                    }
+                    HostEvent::ClipboardHistoryChanged => {
+                        if clip_history_sub && !state.backend.is_locked() {
+                            let _ = ws.send(Message::Text(clip_history_changed_msg().to_string().into())).await;
+                        }
+                    }
                 }
             }
-            "notif" => {
-                if let Some(n) = v.get("n").and_then(|o| serde_json::from_value(o.clone()).ok()) {
-                    state.backend.on_phone_notification(n);
+            frame = ws.next() => {
+                let Some(frame) = frame else { break };
+                match frame? {
+                    Message::Binary(bytes) => {
+                        if let Some(mut f) = incoming.take() {
+                            let next_len = f.received + bytes.len() as u64;
+                            if next_len > f.expected_size || f.file.write_all(&bytes).is_err() {
+                                let _ = fs::remove_file(&f.part_path);
+                                let _ = ws.send(Message::Text(err_msg(f.id, CmdErr::Write).to_string().into())).await;
+                            } else {
+                                f.received = next_len;
+                                if f.received == f.expected_size {
+                                    drop(f.file);
+                                    let res = state.backend.on_file_received(&f.purpose, &f.target, &f.name, &f.part_path);
+                                    let reply = match res {
+                                        Ok(()) => ok_msg(f.id),
+                                        Err(e) => {
+                                            let _ = fs::remove_file(&f.part_path);
+                                            err_msg(f.id, e)
+                                        }
+                                    };
+                                    let _ = ws.send(Message::Text(reply.to_string().into())).await;
+                                } else {
+                                    incoming = Some(f);
+                                }
+                            }
+                        }
+                    }
+                    Message::Text(txt) => {
+                        let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
+                        match v.get("t").and_then(Value::as_str).unwrap_or("") {
+                            "ping" => {
+                                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                                let _ = ws.send(Message::Text(json!({"t":"pong","id":id}).to_string().into())).await;
+                            }
+                            "quiet" => {
+                                let was_quiet = quiet;
+                                quiet = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                                if was_quiet && !quiet {
+                                    let _ = ws.send(Message::Text(state_msg(state.backend.is_locked()).to_string().into())).await;
+                                    if let Some(audio) = state.backend.audio_state() {
+                                        let _ = ws.send(Message::Text(audio_msg(&audio).to_string().into())).await;
+                                    }
+                                }
+                            }
+                            "unpair" => {
+                                let mut peers = state.peers.lock().await;
+                                peers.retain(|p| p.id != authed_peer_id);
+                                let _ = state.identity.save_peers(&peers);
+                                break;
+                            }
+                            "file" => {
+                                if let Some(prev) = incoming.take() {
+                                    let _ = fs::remove_file(&prev.part_path);
+                                }
+                                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                                let size = v.get("size").and_then(Value::as_u64).unwrap_or(0);
+                                let name = v.get("name").and_then(Value::as_str).unwrap_or("file");
+                                let purpose = v.get("purpose").and_then(Value::as_str).unwrap_or("share");
+                                let target = v.get("target").and_then(Value::as_str).unwrap_or("downloads");
+                                if state.backend.is_locked() {
+                                    let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
+                                    continue;
+                                }
+                                if size == 0 {
+                                    let _ = ws.send(Message::Text(err_msg(id, CmdErr::BadArg).to_string().into())).await;
+                                    continue;
+                                }
+                                if size > MAX_WS_FILE_BYTES {
+                                    let _ = ws.send(Message::Text(err_msg(id, CmdErr::TooLarge).to_string().into())).await;
+                                    continue;
+                                }
+                                let inc_dir = state.identity.state_dir.join("incoming");
+                                let _ = fs::create_dir_all(&inc_dir);
+                                let part_path = inc_dir.join(format!("{authed_peer_id}-{id}.part"));
+                                match File::create(&part_path) {
+                                    Ok(file) => {
+                                        incoming = Some(IncomingFile {
+                                            id,
+                                            name: name.to_string(),
+                                            purpose: purpose.to_string(),
+                                            target: target.to_string(),
+                                            expected_size: size,
+                                            received: 0,
+                                            part_path,
+                                            file,
+                                        });
+                                    }
+                                    Err(_) => {
+                                        let _ = ws.send(Message::Text(err_msg(id, CmdErr::Write).to_string().into())).await;
+                                    }
+                                }
+                            }
+                            "sub" => {
+                                if v.get("what").and_then(Value::as_str) == Some("clipHistory") {
+                                    clip_history_sub = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                                }
+                            }
+                            "unsub" => {
+                                if v.get("what").and_then(Value::as_str) == Some("clipHistory") {
+                                    clip_history_sub = false;
+                                }
+                            }
+                            "get" => {
+                                if v.get("what").and_then(Value::as_str) == Some("clipHistory") {
+                                    if state.backend.is_locked() {
+                                        let _ = ws.send(Message::Text(json!({"t":"clipHistory","err":"locked"}).to_string().into())).await;
+                                    } else {
+                                        let offset = v.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                                        let limit = v.get("limit").and_then(Value::as_u64).unwrap_or(50).min(100) as usize;
+                                        let (total, list) = state.backend.clipboard_history(offset, limit);
+                                        let _ = ws.send(Message::Text(clip_history_msg(offset, total, &list).to_string().into())).await;
+                                    }
+                                }
+                            }
+                            "cmd" => {
+                                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
+                                let action = v.get("a").and_then(Value::as_str).unwrap_or("");
+                                let arg = v.get("arg");
+                                if action == "clipPull" {
+                                    if state.backend.is_locked() {
+                                        let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
+                                    } else if let Some(cid) = arg.and_then(Value::as_str) {
+                                        if let Some(text) = state.backend.clipboard_history_item(cid) {
+                                            let _ = ws.send(Message::Text(clip_text_msg(&text).to_string().into())).await;
+                                            let _ = ws.send(Message::Text(ok_msg(id).to_string().into())).await;
+                                        } else {
+                                            let _ = ws.send(Message::Text(err_msg(id, CmdErr::NotFound).to_string().into())).await;
+                                        }
+                                    } else {
+                                        let _ = ws.send(Message::Text(err_msg(id, CmdErr::BadArg).to_string().into())).await;
+                                    }
+                                    continue;
+                                }
+                                let res = handle_cmd(state.backend.as_ref(), action, arg);
+                                let reply = match res {
+                                    Ok(()) => ok_msg(id),
+                                    Err(e) => err_msg(id, e),
+                                };
+                                ws.send(Message::Text(reply.to_string().into())).await?;
+
+                                if action == "lock" {
+                                    let _ = state.events.send(HostEvent::LockChanged(state.backend.is_locked()));
+                                } else if matches!(action, "volume" | "mute" | "default") {
+                                    if let Some(audio) = state.backend.audio_state() {
+                                        let _ = state.events.send(HostEvent::AudioChanged(audio));
+                                    }
+                                } else if action == "pcMedia" {
+                                    let _ = state.events.send(HostEvent::MediaChanged(state.backend.media_state()));
+                                } else if matches!(action, "clip" | "clipCopyPc") {
+                                    let _ = state.events.send(HostEvent::ClipboardHistoryChanged);
+                                }
+                            }
+                            "notif" => {
+                                if let Some(n) = v.get("n").and_then(|o| serde_json::from_value(o.clone()).ok()) {
+                                    state.backend.on_phone_notification(n);
+                                }
+                            }
+                            "notifs" => {
+                                if let Some(arr) = v.get("list").and_then(Value::as_array) {
+                                    for item in arr {
+                                        if let Ok(n) = serde_json::from_value(item.clone()) {
+                                            state.backend.on_phone_notification(n);
+                                        }
+                                    }
+                                }
+                            }
+                            "notifGone" => {
+                                if let Some(key) = v.get("key").and_then(Value::as_str) {
+                                    state.backend.on_phone_notification_dismissed(key);
+                                }
+                            }
+                            "live" => {
+                                if let Some(p) = v.get("p") {
+                                    state.backend.on_live_update(p);
+                                }
+                            }
+                            "liveGone" => {
+                                if let Some(id) = v.get("id").and_then(Value::as_str) {
+                                    state.backend.on_live_gone(id);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Message::Ping(p) => {
+                        let _ = ws.send(Message::Pong(p)).await;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
                 }
             }
-            "notifGone" => {
-                if let Some(key) = v.get("key").and_then(Value::as_str) {
-                    state.backend.on_phone_notification_dismissed(key);
-                }
-            }
-            _ => {}
         }
+    }
+
+    if let Some(prev) = incoming {
+        let _ = fs::remove_file(&prev.part_path);
     }
 
     Ok(())
 }
 
-fn handle_cmd(backend: &dyn PlatformBackend, action: &str, arg: Option<&Value>) -> Result<(), CmdErr> {
+fn handle_cmd(
+    backend: &dyn PlatformBackend,
+    action: &str,
+    arg: Option<&Value>,
+) -> Result<(), CmdErr> {
     if backend.is_locked() && action != "lock" {
         return Err(CmdErr::Locked);
     }
@@ -307,6 +521,11 @@ fn handle_cmd(backend: &dyn PlatformBackend, action: &str, arg: Option<&Value>) 
                 .and_then(Value::as_str)
                 .ok_or(CmdErr::BadArg)?;
             backend.set_clipboard_text(text)
+        }
+        "clipCopyPc" => {
+            let cid = arg.and_then(Value::as_str).ok_or(CmdErr::BadArg)?;
+            let text = backend.clipboard_history_item(cid).ok_or(CmdErr::NotFound)?;
+            backend.set_clipboard_text(&text)
         }
         "share" => {
             let obj = arg.and_then(Value::as_object).ok_or(CmdErr::BadArg)?;

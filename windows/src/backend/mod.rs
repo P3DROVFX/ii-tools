@@ -1,6 +1,13 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crate::protocol::{AudioNode, AudioState, CmdErr, PcMediaState, PhoneNotification, ShellAction};
+use serde_json::Value;
+use tokio::sync::broadcast;
+
+use crate::protocol::{
+    AudioNode, AudioState, ClipHistoryItem, CmdErr, HostEvent, PcMediaState, PhoneNotification,
+    ShellAction,
+};
 
 #[cfg(windows)]
 pub mod windows;
@@ -16,6 +23,9 @@ pub trait PlatformBackend: Send + Sync {
 
     /// Explicit `hello.shareTargets` supported by this host.
     fn share_targets(&self) -> &'static [&'static str];
+
+    /// Starts platform event watchers (clipboard, WTS lock, WASAPI, GSMTC) pushing into `tx`.
+    fn start_watchers(&self, _tx: broadcast::Sender<HostEvent>) {}
 
     // -- System / Lock / Power --
     fn is_locked(&self) -> bool;
@@ -33,15 +43,30 @@ pub trait PlatformBackend: Send + Sync {
     fn media_state(&self) -> Option<PcMediaState>;
     fn media_command(&self, op: &str, value: Option<i64>) -> Result<(), CmdErr>;
 
-    // -- Clipboard --
+    // -- Clipboard & History --
     fn set_clipboard_text(&self, text: &str) -> Result<(), CmdErr>;
+    fn clipboard_history(&self, _offset: usize, _limit: usize) -> (usize, Vec<ClipHistoryItem>) {
+        (0, Vec::new())
+    }
+    fn clipboard_history_item(&self, _id: &str) -> Option<String> {
+        None
+    }
 
-    // -- Share / Browser --
+    // -- Share / Files / Wallpaper --
     fn open_url(&self, url: &str) -> Result<(), CmdErr>;
+    fn on_file_received(
+        &self,
+        purpose: &str,
+        target: &str,
+        name: &str,
+        path: &Path,
+    ) -> Result<(), CmdErr>;
 
-    // -- Notifications (phone -> PC) --
+    // -- Notifications & Live Updates (phone -> PC) --
     fn on_phone_notification(&self, notif: PhoneNotification);
     fn on_phone_notification_dismissed(&self, key: &str);
+    fn on_live_update(&self, _payload: &Value) {}
+    fn on_live_gone(&self, _id: &str) {}
 }
 
 pub fn create_default_backend() -> Arc<dyn PlatformBackend> {
@@ -60,6 +85,7 @@ pub struct StubBackend {
     locked: Mutex<bool>,
     audio: Mutex<AudioState>,
     media: Mutex<PcMediaState>,
+    clips: Mutex<Vec<ClipHistoryItem>>,
 }
 
 impl StubBackend {
@@ -105,6 +131,12 @@ impl StubBackend {
                 can_seek: true,
                 url: String::new(),
             }),
+            clips: Mutex::new(vec![ClipHistoryItem {
+                id: "1".into(),
+                text: "Hello from Windows 11 clipboard".into(),
+                image: false,
+                pinned: false,
+            }]),
         }
     }
 }
@@ -116,9 +148,12 @@ impl PlatformBackend for StubBackend {
             "audio",
             "pcMedia",
             "clip",
+            "clipHistory",
             "notifs",
             "share",
+            "wallpaper",
             "power",
+            "quiet",
         ]
     }
 
@@ -220,8 +255,36 @@ impl PlatformBackend for StubBackend {
     }
 
     fn set_clipboard_text(&self, text: &str) -> Result<(), CmdErr> {
+        let mut list = self.clips.lock().unwrap();
+        let next_id = (list.len() + 1).to_string();
+        list.insert(
+            0,
+            ClipHistoryItem {
+                id: next_id,
+                text: text.chars().take(200).collect(),
+                image: false,
+                pinned: false,
+            },
+        );
+        list.truncate(50);
         println!("[stub] clipboard <- ({} bytes)", text.len());
         Ok(())
+    }
+
+    fn clipboard_history(&self, offset: usize, limit: usize) -> (usize, Vec<ClipHistoryItem>) {
+        let list = self.clips.lock().unwrap();
+        let total = list.len();
+        let slice = list.iter().skip(offset).take(limit).cloned().collect();
+        (total, slice)
+    }
+
+    fn clipboard_history_item(&self, id: &str) -> Option<String> {
+        self.clips
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.text.clone())
     }
 
     fn open_url(&self, url: &str) -> Result<(), CmdErr> {
@@ -232,11 +295,36 @@ impl PlatformBackend for StubBackend {
         Ok(())
     }
 
+    fn on_file_received(
+        &self,
+        purpose: &str,
+        target: &str,
+        name: &str,
+        path: &Path,
+    ) -> Result<(), CmdErr> {
+        println!(
+            "[stub] file received: purpose={purpose} target={target} name={name} path={}",
+            path.display()
+        );
+        let _ = std::fs::remove_file(path);
+        Ok(())
+    }
+
     fn on_phone_notification(&self, notif: PhoneNotification) {
         println!("[stub] toast: [{}] {} — {}", notif.app, notif.title, notif.text);
     }
 
     fn on_phone_notification_dismissed(&self, key: &str) {
         println!("[stub] dismiss toast: {key}");
+    }
+
+    fn on_live_update(&self, payload: &Value) {
+        let app = payload.get("app").and_then(Value::as_str).unwrap_or("App");
+        let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+        println!("[stub] live update: [{app}] {title}");
+    }
+
+    fn on_live_gone(&self, id: &str) {
+        println!("[stub] live update gone: {id}");
     }
 }

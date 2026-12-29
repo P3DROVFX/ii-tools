@@ -10,8 +10,14 @@ pub mod screen;
 pub mod share;
 pub mod system;
 
+use std::path::Path;
+
+use tokio::sync::broadcast;
+
 use crate::backend::PlatformBackend;
-use crate::protocol::{AudioState, CmdErr, PcMediaState, PhoneNotification, ShellAction};
+use crate::protocol::{
+    AudioState, ClipHistoryItem, CmdErr, HostEvent, PcMediaState, PhoneNotification, ShellAction,
+};
 
 pub struct WindowsBackend {
     system: system::SystemController,
@@ -42,9 +48,12 @@ impl PlatformBackend for WindowsBackend {
             "audio",
             "pcMedia",
             "clip",
+            "clipHistory",
             "notifs",
             "share",
+            "wallpaper",
             "power",
+            "quiet",
         ]
     }
 
@@ -59,6 +68,11 @@ impl PlatformBackend for WindowsBackend {
 
     fn share_targets(&self) -> &'static [&'static str] {
         &["browser", "downloads", "clip"]
+    }
+
+    fn start_watchers(&self, tx: broadcast::Sender<HostEvent>) {
+        self.system.start_watcher(tx.clone());
+        self.clipboard.start_watcher(tx);
     }
 
     fn is_locked(&self) -> bool {
@@ -105,8 +119,30 @@ impl PlatformBackend for WindowsBackend {
         self.clipboard.set_text(text)
     }
 
+    fn clipboard_history(&self, offset: usize, limit: usize) -> (usize, Vec<ClipHistoryItem>) {
+        self.clipboard.history(offset, limit)
+    }
+
+    fn clipboard_history_item(&self, id: &str) -> Option<String> {
+        self.clipboard.history_item(id)
+    }
+
     fn open_url(&self, url: &str) -> Result<(), CmdErr> {
         self.share.open_url(url)
+    }
+
+    fn on_file_received(
+        &self,
+        purpose: &str,
+        _target: &str,
+        name: &str,
+        path: &Path,
+    ) -> Result<(), CmdErr> {
+        match purpose {
+            "share" => self.share.save_to_downloads(name, path),
+            "wallpaper" => self.share.set_wallpaper(name, path),
+            _ => Err(CmdErr::Unsupported),
+        }
     }
 
     fn on_phone_notification(&self, notif: PhoneNotification) {

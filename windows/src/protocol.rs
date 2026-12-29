@@ -73,14 +73,28 @@ pub struct PhoneNotification {
     pub time: u64,
 }
 
+/// Push events emitted by platform watchers to all connected clients.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum HostEvent {
+    LockChanged(bool),
+    AudioChanged(AudioState),
+    MediaChanged(Option<PcMediaState>),
+    ClipboardText(String),
+    ClipboardHistoryChanged,
+}
+
 /// Wire error codes returned in `{"t":"err","id":N,"code":"..."}`.
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub enum CmdErr {
     Disabled,
     UnknownAction,
     Locked,
     BadArg,
     NotFound,
+    TooLarge,
+    Write,
     Unsupported,
 }
 
@@ -92,6 +106,8 @@ impl CmdErr {
             CmdErr::Locked => "locked",
             CmdErr::BadArg => "bad_arg",
             CmdErr::NotFound => "not_found",
+            CmdErr::TooLarge => "too_large",
+            CmdErr::Write => "write",
             CmdErr::Unsupported => "unsupported",
         }
     }
@@ -166,6 +182,23 @@ pub fn pc_media_msg(media: Option<&PcMediaState>) -> Value {
     }
 }
 
+pub fn clip_text_msg(text: &str) -> Value {
+    json!({ "t": "clip", "text": text })
+}
+
+pub fn clip_history_msg(offset: usize, total: usize, list: &[ClipHistoryItem]) -> Value {
+    json!({
+        "t": "clipHistory",
+        "offset": offset,
+        "total": total,
+        "list": list,
+    })
+}
+
+pub fn clip_history_changed_msg() -> Value {
+    json!({ "t": "clipHistoryChanged" })
+}
+
 pub fn ok_msg(id: i64) -> Value {
     json!({ "t": "ok", "id": id })
 }
@@ -182,7 +215,7 @@ mod tests {
     fn hello_carries_windows_metadata_and_share_targets() {
         let msg = hello_msg(
             "Win11-PC",
-            &["remote", "audio", "pcMedia", "clip", "notifs", "share"],
+            &["remote", "audio", "pcMedia", "clip", "clipHistory", "notifs", "share"],
             &[ShellAction {
                 id: "lock".into(),
                 name: "Lock".into(),
@@ -196,5 +229,19 @@ mod tests {
         assert_eq!(msg["host"], "ii-windows");
         assert_eq!(msg["v"], 1);
         assert_eq!(msg["shareTargets"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn clip_history_envelope_matches_protocol() {
+        let items = vec![ClipHistoryItem {
+            id: "1".into(),
+            text: "hello".into(),
+            image: false,
+            pinned: true,
+        }];
+        let msg = clip_history_msg(0, 1, &items);
+        assert_eq!(msg["t"], "clipHistory");
+        assert_eq!(msg["total"], 1);
+        assert_eq!(msg["list"][0]["pinned"], true);
     }
 }

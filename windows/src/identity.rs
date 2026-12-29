@@ -38,7 +38,9 @@ impl Identity {
         } else {
             let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
             let mut params = CertificateParams::new(vec!["ii-tools-windows".to_string()])?;
-            params.distinguished_name.push(rcgen::DnType::CommonName, "ii tools Windows");
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, "ii tools Windows");
             let cert = params.self_signed(&key_pair)?;
             let cert_bytes = cert.der().to_vec();
             let key_bytes = key_pair.serialize_der();
@@ -51,8 +53,10 @@ impl Identity {
         let cert_chain = vec![CertificateDer::from(cert_der)];
         let priv_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let tls = ServerConfig::builder()
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(cert_chain, priv_key)?;
 

@@ -7,7 +7,7 @@ mod server;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
 
 use crate::identity::Identity;
 use crate::server::{print_terminal_qr, run_server, ServerState};
@@ -74,6 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let identity = Identity::load_or_create(&args.state_dir)?;
     let peers = identity.load_peers();
     let backend = backend::create_default_backend();
+    let (events_tx, _) = broadcast::channel(64);
+    backend.start_watchers(events_tx.clone());
 
     let state = Arc::new(ServerState {
         name: args.name.clone(),
@@ -82,6 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         peers: Mutex::new(peers),
         pairing: Mutex::new(None),
         backend,
+        events: events_tx,
     });
 
     if args.pair {
