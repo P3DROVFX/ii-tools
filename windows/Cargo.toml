@@ -1,0 +1,48 @@
+[package]
+name = "ii-tools-windows"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Windows 11 host daemon for ii tools (iilink/1): TLS WebSocket server, LAN discovery, and Win32/WinRT system integrations."
+
+[dependencies]
+# Single-threaded or lightweight async runtime: minimal RAM and zero idle wakeups.
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "macros", "sync", "time", "signal"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+ring = "0.17"
+socket2 = { version = "0.6", features = ["all"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+if-addrs = "0.15"
+qrcodegen = "1.8"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+# Official Win32 + WinRT bindings for Phase 1 integrations (WASAPI, GSMTC, Clipboard, Toast, Lock/Power, SendInput).
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Shutdown",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Media_Control",
+    "ApplicationModel_DataTransfer",
+    "UI_Notifications",
+    "Data_Xml_Dom",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
