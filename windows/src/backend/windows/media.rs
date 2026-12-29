@@ -1,17 +1,51 @@
 //! Phase 1: Windows Global System Media Transport Controls (GSMTC).
 
+use std::time::Duration;
+
+use tokio::sync::broadcast;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 
-use crate::protocol::{CmdErr, PcMediaState};
+use crate::protocol::{CmdErr, HostEvent, PcMediaState};
 
 pub struct MediaController;
 
 impl MediaController {
     pub fn new() -> Self {
         Self
+    }
+
+    /// Watches GSMTC changes and pushes `HostEvent::MediaChanged` when track or playback state changes.
+    pub fn start_watcher(&self, tx: broadcast::Sender<HostEvent>) {
+        std::thread::spawn(move || {
+            let ctrl = MediaController::new();
+            let mut last: Option<PcMediaState> = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(1000));
+                if tx.receiver_count() == 0 {
+                    continue;
+                }
+                let current = ctrl.snapshot();
+                let changed = match (&last, &current) {
+                    (None, None) => false,
+                    (Some(a), Some(b)) => {
+                        a.id != b.id
+                            || a.title != b.title
+                            || a.artist != b.artist
+                            || a.playing != b.playing
+                            || a.length != b.length
+                            || (a.position - b.position).abs() > 2500
+                    }
+                    _ => true,
+                };
+                if changed {
+                    last = current.clone();
+                    let _ = tx.send(HostEvent::MediaChanged(current));
+                }
+            }
+        });
     }
 
     pub fn snapshot(&self) -> Option<PcMediaState> {

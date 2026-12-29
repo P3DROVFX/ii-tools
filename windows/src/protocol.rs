@@ -1,6 +1,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// Network adapter info sent in `hello.wake` for Wake-on-LAN.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WakeAdapter {
+    pub iface: String,
+    pub mac: String,
+    pub broadcast: String,
+    pub wifi: bool,
+}
+
 /// An action exposed in `hello.actions` (e.g. `lock`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShellAction {
@@ -11,7 +20,7 @@ pub struct ShellAction {
 }
 
 /// One output/input device or per-app audio stream (`audio` topic).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioNode {
     /// Stable integer id mapped from WASAPI device/session GUIDs.
     pub id: i32,
@@ -22,7 +31,7 @@ pub struct AudioNode {
 }
 
 /// Whole snapshot of the PC's audio state (`audio` topic).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioState {
     pub out: i32,
     #[serde(rename = "in")]
@@ -33,7 +42,7 @@ pub struct AudioState {
 }
 
 /// Snapshot of the active Windows media session (`pcMedia` topic).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PcMediaState {
     pub id: String,
@@ -119,6 +128,7 @@ pub fn hello_msg(
     actions: &[ShellAction],
     share_targets: &[&str],
     lan_addrs: &[String],
+    wake: &[WakeAdapter],
 ) -> Value {
     let routes: Vec<Value> = lan_addrs
         .iter()
@@ -134,6 +144,7 @@ pub fn hello_msg(
         "actions": actions,
         "shareTargets": share_targets,
         "routes": routes,
+        "wake": wake,
     })
 }
 
@@ -224,6 +235,7 @@ mod tests {
             }],
             &["browser", "downloads", "clip"],
             &["192.168.1.50".into()],
+            &[],
         );
         assert_eq!(msg["os"], "windows");
         assert_eq!(msg["host"], "ii-windows");

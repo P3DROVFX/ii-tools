@@ -72,7 +72,9 @@ impl PlatformBackend for WindowsBackend {
 
     fn start_watchers(&self, tx: broadcast::Sender<HostEvent>) {
         self.system.start_watcher(tx.clone());
-        self.clipboard.start_watcher(tx);
+        self.clipboard.start_watcher(tx.clone());
+        self.audio.start_watcher(tx.clone());
+        self.media.start_watcher(tx);
     }
 
     fn is_locked(&self) -> bool {

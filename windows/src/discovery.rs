@@ -1,7 +1,9 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use serde_json::json;
 use tokio::net::UdpSocket;
+
+use crate::protocol::WakeAdapter;
 
 /// Collect non-loopback IPv4 LAN addresses for QR codes and `hello.routes`.
 pub fn local_ipv4_addrs() -> Vec<String> {
@@ -18,6 +20,79 @@ pub fn local_ipv4_addrs() -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Collects LAN broadcast addresses and MAC addresses for Wake-on-LAN (`hello.wake`).
+pub fn wake_adapters() -> Vec<WakeAdapter> {
+    let broadcast = first_lan_broadcast().unwrap_or_else(|| "255.255.255.255".to_string());
+    #[cfg(windows)]
+    {
+        collect_windows_macs(&broadcast)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = broadcast;
+        Vec::new()
+    }
+}
+
+fn first_lan_broadcast() -> Option<String> {
+    for iface in if_addrs::get_if_addrs().unwrap_or_default() {
+        if iface.is_loopback() {
+            continue;
+        }
+        if let if_addrs::IfAddr::V4(v4) = iface.addr {
+            if !v4.ip.is_link_local() {
+                if let Some(bcast) = v4.broadcast {
+                    return Some(bcast.to_string());
+                }
+                let ip = u32::from(v4.ip);
+                let mask = u32::from(v4.netmask);
+                return Some(Ipv4Addr::from(ip | !mask).to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn collect_windows_macs(broadcast: &str) -> Vec<WakeAdapter> {
+    let Ok(output) = std::process::Command::new("getmac")
+        .args(["/fo", "csv", "/nh", "/v"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line
+            .split("\",\"")
+            .map(|c| c.trim_matches('"').trim())
+            .collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let iface = cols[0];
+        let adapter_desc = cols[1].to_lowercase();
+        let raw_mac = cols[2].replace('-', ":").to_lowercase();
+        if raw_mac.len() != 17 || raw_mac == "00:00:00:00:00:00" {
+            continue;
+        }
+        let wifi = iface.to_lowercase().contains("wi-fi")
+            || iface.to_lowercase().contains("wifi")
+            || adapter_desc.contains("wireless")
+            || adapter_desc.contains("wi-fi");
+        out.push(WakeAdapter {
+            iface: iface.to_string(),
+            mac: raw_mac,
+            broadcast: broadcast.to_string(),
+            wifi,
+        });
+    }
+    // Wired adapters first, matching ii_link convention.
+    out.sort_by_key(|a| a.wifi);
+    out
 }
 
 /// Runs the UDP discovery listener on `port`:
@@ -45,7 +120,10 @@ pub async fn run_discovery(port: u16, fp: String, name: String) {
     // Announce startup on LAN broadcast (matches ii_link's `iilink!` beacon).
     let announce = format!("iilink!{payload}");
     let _ = sock
-        .send_to(announce.as_bytes(), SocketAddr::from(([255, 255, 255, 255], port)))
+        .send_to(
+            announce.as_bytes(),
+            SocketAddr::from(([255, 255, 255, 255], port)),
+        )
         .await;
 
     let mut buf = [0u8; 256];

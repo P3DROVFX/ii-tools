@@ -13,7 +13,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::backend::PlatformBackend;
-use crate::discovery::local_ipv4_addrs;
+use crate::discovery::{local_ipv4_addrs, wake_adapters};
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
 use crate::protocol::{
     audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, hello_msg,
@@ -215,6 +215,7 @@ async fn handle_client(
         &state.backend.actions(),
         state.backend.share_targets(),
         &local_ipv4_addrs(),
+        &wake_adapters(),
     );
     ws.send(Message::Text(hello.to_string().into())).await?;
     ws.send(Message::Text(
