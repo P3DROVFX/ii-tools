@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod backend;
 mod discovery;
 mod identity;
@@ -5,6 +7,9 @@ mod lane;
 mod protocol;
 mod screen;
 mod server;
+#[cfg(windows)]
+mod tray;
+mod ui;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,6 +21,7 @@ use crate::server::{print_terminal_qr, run_server, ServerState};
 
 struct CliArgs {
     port: u16,
+    ui_port: u16,
     name: String,
     state_dir: PathBuf,
     pair: bool,
@@ -23,6 +29,7 @@ struct CliArgs {
 
 fn parse_args() -> CliArgs {
     let mut port = 47210u16;
+    let mut ui_port = 47215u16;
     let mut name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "Windows-PC".to_string());
@@ -35,6 +42,11 @@ fn parse_args() -> CliArgs {
             "--port" => {
                 if let Some(p) = args.next().and_then(|v| v.parse().ok()) {
                     port = p;
+                }
+            }
+            "--ui-port" => {
+                if let Some(p) = args.next().and_then(|v| v.parse().ok()) {
+                    ui_port = p;
                 }
             }
             "--name" => {
@@ -54,6 +66,7 @@ fn parse_args() -> CliArgs {
 
     CliArgs {
         port,
+        ui_port,
         name,
         state_dir,
         pair,
@@ -89,6 +102,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         events: events_tx,
         lanes: Arc::new(lane::LaneRegistry::new()),
         screens: Arc::new(screen::ScreenRegistry::new()),
+        notifications: Mutex::new(Vec::new()),
+        live_updates: Mutex::new(Vec::new()),
     });
 
     if args.pair {
@@ -99,9 +114,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let disc_fp = state.identity.fingerprint.clone();
     let disc_name = state.name.clone();
     tokio::spawn(discovery::run_discovery(args.port, disc_fp, disc_name));
+    tokio::spawn(ui::run_dashboard(state.clone(), args.ui_port));
+
+    let (quit_tx, mut quit_rx) = tokio::sync::mpsc::channel::<()>(1);
+    #[cfg(windows)]
+    tray::spawn_tray(args.ui_port, move || {
+        let _ = quit_tx.try_send(());
+    });
+    #[cfg(not(windows))]
+    let _ = quit_tx;
 
     tokio::select! {
         res = run_server(state) => res?,
+        _ = quit_rx.recv() => {
+            println!("[ii-tools-windows] exiting from system tray");
+        }
         _ = tokio::signal::ctrl_c() => {
             println!("\n[ii-tools-windows] shutting down");
         }

@@ -18,7 +18,7 @@ use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity
 use crate::lane::{handle_lane_connection, LaneRegistry, MAX_LANE_FILE_BYTES};
 use crate::protocol::{
     audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, hello_msg,
-    ok_msg, pc_media_msg, state_msg, CmdErr, HostEvent,
+    ok_msg, pc_media_msg, state_msg, CmdErr, HostEvent, PhoneNotification,
 };
 use crate::screen::{handle_screen_ws, ScreenRegistry};
 
@@ -98,6 +98,8 @@ pub struct ServerState {
     pub events: broadcast::Sender<HostEvent>,
     pub lanes: Arc<LaneRegistry>,
     pub screens: Arc<ScreenRegistry>,
+    pub notifications: Mutex<Vec<PhoneNotification>>,
+    pub live_updates: Mutex<Vec<Value>>,
 }
 
 struct IncomingFile {
@@ -112,6 +114,15 @@ struct IncomingFile {
 }
 
 impl ServerState {
+    pub fn pair_uri_for(&self, secret: &str) -> String {
+        let hosts = local_ipv4_addrs().join(",");
+        let encoded_name = self.name.replace(' ', "%20");
+        format!(
+            "iilink://pair?v=1&h={hosts}&p={}&fp={}&s={secret}&n={encoded_name}",
+            self.port, self.identity.fingerprint
+        )
+    }
+
     /// Opens a 5-minute pairing window and returns the `iilink://pair?v=1&...` URI.
     pub async fn open_pairing(&self) -> String {
         let secret = random_hex(16);
@@ -120,12 +131,14 @@ impl ServerState {
             secret: secret.clone(),
             expires_ms,
         });
-        let hosts = local_ipv4_addrs().join(",");
-        let encoded_name = self.name.replace(' ', "%20");
-        format!(
-            "iilink://pair?v=1&h={hosts}&p={}&fp={}&s={secret}&n={encoded_name}",
-            self.port, self.identity.fingerprint
-        )
+        self.pair_uri_for(&secret)
+    }
+
+    /// Dismisses a mirrored phone notification locally and tells all connected phones.
+    pub async fn dismiss_phone_notification(&self, key: &str) {
+        self.notifications.lock().await.retain(|n| n.key != key);
+        self.backend.on_phone_notification_dismissed(key);
+        let _ = self.events.send(HostEvent::DismissPhoneNotif(key.to_string()));
     }
 }
 
@@ -366,6 +379,13 @@ async fn handle_client(
                             let _ = ws.send(Message::Text(clip_history_changed_msg().to_string().into())).await;
                         }
                     }
+                    HostEvent::DismissPhoneNotif(key) => {
+                        let _ = ws
+                            .send(Message::Text(
+                                json!({"t":"notifAct","key":key,"a":"dismiss"}).to_string().into(),
+                            ))
+                            .await;
+                    }
                 }
             }
             frame = ws.next() => {
@@ -548,31 +568,48 @@ async fn handle_client(
                                 }
                             }
                             "notif" => {
-                                if let Some(n) = v.get("n").and_then(|o| serde_json::from_value(o.clone()).ok()) {
+                                if let Some(n) = v.get("n").and_then(|o| serde_json::from_value::<PhoneNotification>(o.clone()).ok()) {
+                                    {
+                                        let mut list = state.notifications.lock().await;
+                                        list.retain(|x| x.key != n.key);
+                                        list.insert(0, n.clone());
+                                        list.truncate(60);
+                                    }
                                     state.backend.on_phone_notification(n);
                                 }
                             }
                             "notifs" => {
                                 if let Some(arr) = v.get("list").and_then(Value::as_array) {
-                                    for item in arr {
-                                        if let Ok(n) = serde_json::from_value(item.clone()) {
-                                            state.backend.on_phone_notification(n);
-                                        }
+                                    let parsed: Vec<PhoneNotification> = arr
+                                        .iter()
+                                        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                                        .collect();
+                                    *state.notifications.lock().await = parsed.clone();
+                                    for n in parsed {
+                                        state.backend.on_phone_notification(n);
                                     }
                                 }
                             }
                             "notifGone" => {
                                 if let Some(key) = v.get("key").and_then(Value::as_str) {
+                                    state.notifications.lock().await.retain(|x| x.key != key);
                                     state.backend.on_phone_notification_dismissed(key);
                                 }
                             }
                             "live" => {
                                 if let Some(p) = v.get("p") {
+                                    let id = p.get("id").and_then(Value::as_str).unwrap_or("");
+                                    {
+                                        let mut list = state.live_updates.lock().await;
+                                        list.retain(|x| x.get("id").and_then(Value::as_str) != Some(id));
+                                        list.insert(0, p.clone());
+                                    }
                                     state.backend.on_live_update(p);
                                 }
                             }
                             "liveGone" => {
                                 if let Some(id) = v.get("id").and_then(Value::as_str) {
+                                    state.live_updates.lock().await.retain(|x| x.get("id").and_then(Value::as_str) != Some(id));
                                     state.backend.on_live_gone(id);
                                 }
                             }

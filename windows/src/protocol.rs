@@ -82,7 +82,7 @@ pub struct PhoneNotification {
     pub time: u64,
 }
 
-/// Push events emitted by platform watchers to all connected clients.
+/// Push events emitted by platform watchers or UI actions to all connected clients.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum HostEvent {
@@ -91,6 +91,7 @@ pub enum HostEvent {
     MediaChanged(Option<PcMediaState>),
     ClipboardText(String),
     ClipboardHistoryChanged,
+    DismissPhoneNotif(String),
 }
 
 /// Wire error codes returned in `{"t":"err","id":N,"code":"..."}`.
