@@ -1,0 +1,61 @@
+name: Windows host CI
+
+on:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-host.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-host.yml'
+  workflow_dispatch:
+
+jobs:
+  check-windows:
+    name: Build & test (Windows MSVC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ii-tools-windows-x86_64
+          path: windows/target/release/ii-tools-windows.exe
+          retention-days: 14
+
+  check-linux-stub:
+    name: Test protocol stub (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+
+      - name: Run unit tests
+        run: cargo test --locked
