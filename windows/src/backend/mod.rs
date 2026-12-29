@@ -67,6 +67,13 @@ pub trait PlatformBackend: Send + Sync {
     fn on_phone_notification_dismissed(&self, key: &str);
     fn on_live_update(&self, _payload: &Value) {}
     fn on_live_gone(&self, _id: &str) {}
+
+    // -- Touchpad, Keyboard & Presenter --
+    fn pad_move(&self, _dx: f32, _dy: f32) {}
+    fn pad_scroll(&self, _dx: f32, _dy: f32) {}
+    fn pad_button(&self, _btn: &str, _down: bool) {}
+    fn kbd_text(&self, _text: &str) {}
+    fn kbd_key(&self, _key: &str, _mods: &[String]) {}
 }
 
 pub fn create_default_backend() -> Arc<dyn PlatformBackend> {
@@ -151,6 +158,9 @@ impl PlatformBackend for StubBackend {
             "clipHistory",
             "notifs",
             "share",
+            "fileLane",
+            "touchpad",
+            "present",
             "wallpaper",
             "power",
             "quiet",

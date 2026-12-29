@@ -1,6 +1,7 @@
 mod backend;
 mod discovery;
 mod identity;
+mod lane;
 mod protocol;
 mod server;
 
@@ -85,6 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pairing: Mutex::new(None),
         backend,
         events: events_tx,
+        lanes: Arc::new(lane::LaneRegistry::new()),
     });
 
     if args.pair {

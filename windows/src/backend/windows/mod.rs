@@ -4,6 +4,7 @@
 
 pub mod audio;
 pub mod clipboard;
+pub mod input;
 pub mod media;
 pub mod notifications;
 pub mod screen;
@@ -26,6 +27,7 @@ pub struct WindowsBackend {
     clipboard: clipboard::ClipboardController,
     notifications: notifications::NotificationController,
     share: share::ShareController,
+    input: input::InputController,
 }
 
 impl WindowsBackend {
@@ -37,6 +39,7 @@ impl WindowsBackend {
             clipboard: clipboard::ClipboardController::new(),
             notifications: notifications::NotificationController::new(),
             share: share::ShareController::new(),
+            input: input::InputController::new(),
         }
     }
 }
@@ -51,6 +54,9 @@ impl PlatformBackend for WindowsBackend {
             "clipHistory",
             "notifs",
             "share",
+            "fileLane",
+            "touchpad",
+            "present",
             "wallpaper",
             "power",
             "quiet",
@@ -153,5 +159,25 @@ impl PlatformBackend for WindowsBackend {
 
     fn on_phone_notification_dismissed(&self, key: &str) {
         self.notifications.dismiss(key);
+    }
+
+    fn pad_move(&self, dx: f32, dy: f32) {
+        self.input.mouse_move(dx, dy);
+    }
+
+    fn pad_scroll(&self, dx: f32, dy: f32) {
+        self.input.mouse_scroll(dx, dy);
+    }
+
+    fn pad_button(&self, btn: &str, down: bool) {
+        self.input.mouse_button(btn, down);
+    }
+
+    fn kbd_text(&self, text: &str) {
+        self.input.type_text(text);
+    }
+
+    fn kbd_key(&self, key: &str, mods: &[String]) {
+        self.input.press_key(key, mods);
     }
 }

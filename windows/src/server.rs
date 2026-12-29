@@ -15,12 +15,72 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::backend::PlatformBackend;
 use crate::discovery::{local_ipv4_addrs, wake_adapters};
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
+use crate::lane::{handle_lane_connection, LaneRegistry, MAX_LANE_FILE_BYTES};
 use crate::protocol::{
     audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, hello_msg,
     ok_msg, pc_media_msg, state_msg, CmdErr, HostEvent,
 };
 
 const MAX_WS_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct PadTracker {
+    width_mm: f32,
+    height_mm: f32,
+    prev_fingers: Vec<(u64, f32, f32)>,
+    moved: bool,
+    max_fingers: usize,
+}
+
+impl PadTracker {
+    fn reset(&mut self, w: f32, h: f32) {
+        self.width_mm = w.max(40.0);
+        self.height_mm = h.max(40.0);
+        self.prev_fingers.clear();
+        self.moved = false;
+        self.max_fingers = 0;
+    }
+
+    fn update(&mut self, fingers: Vec<(u64, f32, f32)>, backend: &dyn PlatformBackend) {
+        if fingers.is_empty() {
+            if !self.moved && self.max_fingers > 0 {
+                let btn = if self.max_fingers >= 2 { "right" } else { "left" };
+                backend.pad_button(btn, true);
+                backend.pad_button(btn, false);
+            }
+            self.prev_fingers.clear();
+            self.moved = false;
+            self.max_fingers = 0;
+            return;
+        }
+        self.max_fingers = self.max_fingers.max(fingers.len());
+        if !self.prev_fingers.is_empty() && fingers.len() == self.prev_fingers.len() {
+            let mut sum_dx = 0.0f32;
+            let mut sum_dy = 0.0f32;
+            let mut matched = 0usize;
+            for &(id, x, y) in &fingers {
+                if let Some(&(_, px, py)) = self.prev_fingers.iter().find(|&&(pid, _, _)| pid == id) {
+                    sum_dx += x - px;
+                    sum_dy += y - py;
+                    matched += 1;
+                }
+            }
+            if matched > 0 {
+                let dx = (sum_dx / matched as f32) * self.width_mm * 14.0;
+                let dy = (sum_dy / matched as f32) * self.height_mm * 14.0;
+                if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                    self.moved = true;
+                    if fingers.len() == 1 {
+                        backend.pad_move(dx, dy);
+                    } else if fingers.len() == 2 {
+                        backend.pad_scroll(dx * 2.0, -dy * 2.0);
+                    }
+                }
+            }
+        }
+        self.prev_fingers = fingers;
+    }
+}
 
 pub struct PairingWindow {
     pub secret: String,
@@ -35,6 +95,7 @@ pub struct ServerState {
     pub pairing: Mutex<Option<PairingWindow>>,
     pub backend: Arc<dyn PlatformBackend>,
     pub events: broadcast::Sender<HostEvent>,
+    pub lanes: Arc<LaneRegistry>,
 }
 
 struct IncomingFile {
@@ -95,6 +156,12 @@ pub async fn run_server(state: Arc<ServerState>) -> Result<(), Box<dyn std::erro
         let acceptor = acceptor.clone();
         let state = state.clone();
         tokio::spawn(async move {
+            let mut peek = [0u8; 4];
+            if stream.peek(&mut peek).await.ok() == Some(4) && &peek == b"IIL1" {
+                handle_lane_connection(stream, acceptor, state.lanes.clone(), state.backend.clone())
+                    .await;
+                return;
+            }
             if let Err(e) = handle_client(stream, acceptor, state).await {
                 eprintln!("[server] {addr} closed: {e}");
             }
@@ -239,9 +306,18 @@ async fn handle_client(
     let mut quiet = false;
     let mut clip_history_sub = false;
     let mut incoming: Option<IncomingFile> = None;
+    let mut pad = PadTracker::default();
+    let (lane_done_tx, mut lane_done_rx) = tokio::sync::mpsc::channel::<(i64, Result<(), CmdErr>)>(8);
 
     loop {
         tokio::select! {
+            Some((id, res)) = lane_done_rx.recv() => {
+                let reply = match res {
+                    Ok(()) => ok_msg(id),
+                    Err(e) => err_msg(id, e),
+                };
+                let _ = ws.send(Message::Text(reply.to_string().into())).await;
+            }
             _ = ping_interval.tick() => {
                 if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
@@ -336,6 +412,7 @@ async fn handle_client(
                                 let name = v.get("name").and_then(Value::as_str).unwrap_or("file");
                                 let purpose = v.get("purpose").and_then(Value::as_str).unwrap_or("share");
                                 let target = v.get("target").and_then(Value::as_str).unwrap_or("downloads");
+                                let want_lane = v.get("lane").and_then(Value::as_bool).unwrap_or(false);
                                 if state.backend.is_locked() {
                                     let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
                                     continue;
@@ -344,13 +421,38 @@ async fn handle_client(
                                     let _ = ws.send(Message::Text(err_msg(id, CmdErr::BadArg).to_string().into())).await;
                                     continue;
                                 }
-                                if size > MAX_WS_FILE_BYTES {
+                                let max_size = if want_lane { MAX_LANE_FILE_BYTES } else { MAX_WS_FILE_BYTES };
+                                if size > max_size {
                                     let _ = ws.send(Message::Text(err_msg(id, CmdErr::TooLarge).to_string().into())).await;
                                     continue;
                                 }
                                 let inc_dir = state.identity.state_dir.join("incoming");
                                 let _ = fs::create_dir_all(&inc_dir);
                                 let part_path = inc_dir.join(format!("{authed_peer_id}-{id}.part"));
+                                if want_lane {
+                                    let (token, rx) = state
+                                        .lanes
+                                        .arm_upload(
+                                            name.to_string(),
+                                            purpose.to_string(),
+                                            target.to_string(),
+                                            size,
+                                            part_path,
+                                        )
+                                        .await;
+                                    let tx_done = lane_done_tx.clone();
+                                    tokio::spawn(async move {
+                                        if let Ok(res) = rx.await {
+                                            let _ = tx_done.send((id, res)).await;
+                                        }
+                                    });
+                                    let _ = ws
+                                        .send(Message::Text(
+                                            json!({"t":"lane","id":id,"token":token}).to_string().into(),
+                                        ))
+                                        .await;
+                                    continue;
+                                }
                                 match File::create(&part_path) {
                                     Ok(file) => {
                                         incoming = Some(IncomingFile {
@@ -456,6 +558,53 @@ async fn handle_client(
                             "liveGone" => {
                                 if let Some(id) = v.get("id").and_then(Value::as_str) {
                                     state.backend.on_live_gone(id);
+                                }
+                            }
+                            "pad" => {
+                                if let Some(a) = v.get("a").and_then(Value::as_str) {
+                                    match a {
+                                        "start" => {
+                                            let w = v.get("w").and_then(Value::as_f64).unwrap_or(100.0) as f32;
+                                            let h = v.get("h").and_then(Value::as_f64).unwrap_or(60.0) as f32;
+                                            pad.reset(w, h);
+                                        }
+                                        "stop" => pad.reset(100.0, 60.0),
+                                        _ => {}
+                                    }
+                                } else if let Some(btn) = v.get("btn").and_then(Value::as_str) {
+                                    let down = v.get("down").and_then(Value::as_bool).unwrap_or(false);
+                                    state.backend.pad_button(btn, down);
+                                } else if let Some(arr) = v.get("f").and_then(Value::as_array) {
+                                    let fingers: Vec<(u64, f32, f32)> = arr
+                                        .iter()
+                                        .filter_map(|item| {
+                                            let f = item.as_array()?;
+                                            if f.len() < 3 { return None; }
+                                            Some((
+                                                f[0].as_u64()?,
+                                                f[1].as_f64()? as f32,
+                                                f[2].as_f64()? as f32,
+                                            ))
+                                        })
+                                        .collect();
+                                    pad.update(fingers, state.backend.as_ref());
+                                }
+                            }
+                            "kbd" => {
+                                if let Some(text) = v.get("text").and_then(Value::as_str) {
+                                    state.backend.kbd_text(text);
+                                } else if let Some(key) = v.get("key").and_then(Value::as_str) {
+                                    let mods: Vec<String> = v
+                                        .get("mods")
+                                        .and_then(Value::as_array)
+                                        .map(|a| {
+                                            a.iter()
+                                                .filter_map(Value::as_str)
+                                                .map(ToString::to_string)
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    state.backend.kbd_key(key, &mods);
                                 }
                             }
                             _ => {}
