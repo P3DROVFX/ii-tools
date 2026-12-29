@@ -8,6 +8,7 @@ use crate::protocol::{
     AudioNode, AudioState, ClipHistoryItem, CmdErr, HostEvent, PcMediaState, PhoneNotification,
     ShellAction,
 };
+use crate::screen::MonitorInfo;
 
 #[cfg(windows)]
 pub mod windows;
@@ -74,6 +75,17 @@ pub trait PlatformBackend: Send + Sync {
     fn pad_button(&self, _btn: &str, _down: bool) {}
     fn kbd_text(&self, _text: &str) {}
     fn kbd_key(&self, _key: &str, _mods: &[String]) {}
+
+    // -- Screen Mirror --
+    fn monitors(&self) -> Vec<MonitorInfo> {
+        vec![MonitorInfo {
+            name: "DISPLAY1".into(),
+            w: 1920,
+            h: 1080,
+            focused: true,
+        }]
+    }
+    fn screen_touch(&self, _x_norm: f32, _y_norm: f32, _down: bool) {}
 }
 
 pub fn create_default_backend() -> Arc<dyn PlatformBackend> {
@@ -161,6 +173,9 @@ impl PlatformBackend for StubBackend {
             "fileLane",
             "touchpad",
             "present",
+            "screen",
+            "screenMirror",
+            "screenWifi",
             "wallpaper",
             "power",
             "quiet",

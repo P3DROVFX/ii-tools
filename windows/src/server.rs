@@ -20,6 +20,7 @@ use crate::protocol::{
     audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, hello_msg,
     ok_msg, pc_media_msg, state_msg, CmdErr, HostEvent,
 };
+use crate::screen::{handle_screen_ws, ScreenRegistry};
 
 const MAX_WS_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -96,6 +97,7 @@ pub struct ServerState {
     pub backend: Arc<dyn PlatformBackend>,
     pub events: broadcast::Sender<HostEvent>,
     pub lanes: Arc<LaneRegistry>,
+    pub screens: Arc<ScreenRegistry>,
 }
 
 struct IncomingFile {
@@ -175,7 +177,21 @@ async fn handle_client(
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let tls_stream = acceptor.accept(stream).await?;
-    let mut ws = tokio_tungstenite::accept_async(tls_stream).await?;
+    let mut req_path = String::new();
+    let mut ws = tokio_tungstenite::accept_hdr_async(
+        tls_stream,
+        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+            req_path = req.uri().path().to_string();
+            Ok(resp)
+        },
+    )
+    .await?;
+
+    if req_path == "/iilink/1/screen" {
+        handle_screen_ws(ws, state.screens.clone(), state.backend.clone()).await;
+        return Ok(());
+    }
 
     // First frame must be `pair` or `auth`.
     let first = match ws.next().await {
@@ -605,6 +621,59 @@ async fn handle_client(
                                         })
                                         .unwrap_or_default();
                                     state.backend.kbd_key(key, &mods);
+                                }
+                            }
+                            "screen" => {
+                                match v.get("a").and_then(Value::as_str).unwrap_or("") {
+                                    "monitors" => {
+                                        let list: Vec<Value> = state
+                                            .backend
+                                            .monitors()
+                                            .into_iter()
+                                            .map(|m| json!({"name":m.name,"w":m.w,"h":m.h,"focused":m.focused}))
+                                            .collect();
+                                        let _ = ws
+                                            .send(Message::Text(
+                                                json!({"t":"screen","monitors":list}).to_string().into(),
+                                            ))
+                                            .await;
+                                    }
+                                    "start" => {
+                                        if state.backend.is_locked() {
+                                            let _ = ws.send(Message::Text(json!({"t":"screen","err":"locked"}).to_string().into())).await;
+                                            continue;
+                                        }
+                                        let mode = v.get("mode").and_then(Value::as_str).unwrap_or("mirror");
+                                        if mode != "mirror" {
+                                            let _ = ws.send(Message::Text(json!({"t":"screen","err":"disabled"}).to_string().into())).await;
+                                            continue;
+                                        }
+                                        let mon = state.backend.monitors().into_iter().next();
+                                        let w = mon.as_ref().map(|m| m.w).unwrap_or(1920);
+                                        let h = mon.as_ref().map(|m| m.h).unwrap_or(1080);
+                                        let fps = v.get("fps").and_then(Value::as_u64).unwrap_or(60) as u32;
+                                        let bitrate = v.get("bitrate").and_then(Value::as_u64).unwrap_or(12_000_000) as u32;
+                                        let (sid, token) = state.screens.arm_mirror(w, h, fps, bitrate).await;
+                                        let _ = ws
+                                            .send(Message::Text(
+                                                json!({
+                                                    "t": "screen",
+                                                    "state": "ready",
+                                                    "transport": "ws",
+                                                    "token": token,
+                                                    "sid": sid,
+                                                    "w": w,
+                                                    "h": h,
+                                                })
+                                                .to_string()
+                                                .into(),
+                                            ))
+                                            .await;
+                                    }
+                                    "stop" => {
+                                        state.screens.stop().await;
+                                    }
+                                    _ => {}
                                 }
                             }
                             _ => {}

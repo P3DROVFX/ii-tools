@@ -3,6 +3,7 @@ mod discovery;
 mod identity;
 mod lane;
 mod protocol;
+mod screen;
 mod server;
 
 use std::path::PathBuf;
@@ -87,6 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         backend,
         events: events_tx,
         lanes: Arc::new(lane::LaneRegistry::new()),
+        screens: Arc::new(screen::ScreenRegistry::new()),
     });
 
     if args.pair {

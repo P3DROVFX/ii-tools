@@ -19,6 +19,7 @@ use crate::backend::PlatformBackend;
 use crate::protocol::{
     AudioState, ClipHistoryItem, CmdErr, HostEvent, PcMediaState, PhoneNotification, ShellAction,
 };
+use crate::screen::MonitorInfo;
 
 pub struct WindowsBackend {
     system: system::SystemController,
@@ -28,6 +29,7 @@ pub struct WindowsBackend {
     notifications: notifications::NotificationController,
     share: share::ShareController,
     input: input::InputController,
+    screen: screen::ScreenController,
 }
 
 impl WindowsBackend {
@@ -40,6 +42,7 @@ impl WindowsBackend {
             notifications: notifications::NotificationController::new(),
             share: share::ShareController::new(),
             input: input::InputController::new(),
+            screen: screen::ScreenController::new(),
         }
     }
 }
@@ -57,6 +60,9 @@ impl PlatformBackend for WindowsBackend {
             "fileLane",
             "touchpad",
             "present",
+            "screen",
+            "screenMirror",
+            "screenWifi",
             "wallpaper",
             "power",
             "quiet",
@@ -179,5 +185,13 @@ impl PlatformBackend for WindowsBackend {
 
     fn kbd_key(&self, key: &str, mods: &[String]) {
         self.input.press_key(key, mods);
+    }
+
+    fn monitors(&self) -> Vec<MonitorInfo> {
+        self.screen.monitors()
+    }
+
+    fn screen_touch(&self, x_norm: f32, y_norm: f32, down: bool) {
+        self.screen.touch(x_norm, y_norm, down);
     }
 }
