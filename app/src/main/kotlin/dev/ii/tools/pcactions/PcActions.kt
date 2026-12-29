@@ -68,6 +68,16 @@ object PcActions {
                 }
                 notify(ctx, ctx.getString(R.string.act_text), text, null)
             }
+            "pullClip" -> {
+                main.post {
+                    val intent = Intent(app, dev.ii.tools.clip.ClipActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    val launched = runCatching { app.startActivity(intent); true }.getOrDefault(false)
+                    if (!launched) {
+                        notify(app, app.getString(R.string.clip_send), pcName(), intent)
+                    }
+                }
+            }
         }
     }
 
