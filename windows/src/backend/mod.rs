@@ -179,6 +179,8 @@ impl PlatformBackend for StubBackend {
             "wallpaper",
             "power",
             "quiet",
+            "wakeRelay",
+            "wakeAck",
         ]
     }
 

@@ -136,3 +136,58 @@ pub async fn run_discovery(port: u16, fp: String, name: String) {
         }
     }
 }
+
+/// Sends a standard 102-byte Wake-on-LAN magic packet to a MAC address over UDP ports 9 & 7.
+pub async fn send_wol(mac: &str, broadcast: Option<&str>) -> bool {
+    let Some(mac_bytes) = parse_mac(mac) else {
+        return false;
+    };
+    let mut pkt = [0u8; 102];
+    pkt[..6].fill(0xFF);
+    for i in 0..16 {
+        pkt[6 + i * 6..12 + i * 6].copy_from_slice(&mac_bytes);
+    }
+    let Ok(sock) = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await else {
+        return false;
+    };
+    let _ = sock.set_broadcast(true);
+    let mut sent = false;
+    let mut addrs = vec!["255.255.255.255".to_string()];
+    if let Some(b) = broadcast.filter(|s| !s.is_empty() && *s != "255.255.255.255") {
+        addrs.insert(0, b.to_string());
+    }
+    for addr in addrs {
+        if let Ok(ip) = addr.parse::<Ipv4Addr>() {
+            for port in [9u16, 7u16] {
+                if sock.send_to(&pkt, SocketAddr::from((ip, port))).await.is_ok() {
+                    sent = true;
+                }
+            }
+        }
+    }
+    sent
+}
+
+fn parse_mac(mac: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = mac.split([':', '-']).collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = [0u8; 6];
+    for (i, p) in parts.iter().enumerate() {
+        out[i] = u8::from_str_radix(p, 16).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_parser_accepts_colon_and_dash() {
+        assert_eq!(parse_mac("aa:bb:cc:dd:ee:ff"), Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]));
+        assert_eq!(parse_mac("01-23-45-67-89-AB"), Some([0x01, 0x23, 0x45, 0x67, 0x89, 0xab]));
+        assert_eq!(parse_mac("invalid"), None);
+    }
+}

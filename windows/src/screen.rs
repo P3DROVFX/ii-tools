@@ -33,7 +33,6 @@ pub struct MonitorInfo {
 }
 
 pub struct ScreenSlot {
-    pub sid: u64,
     pub token: String,
     pub w: u32,
     pub h: u32,
@@ -63,7 +62,6 @@ impl ScreenRegistry {
 
         let token = random_hex(16);
         *self.slot.lock().await = Some(ScreenSlot {
-            sid,
             token: token.clone(),
             w: w.max(320) & !1,
             h: h.max(240) & !1,

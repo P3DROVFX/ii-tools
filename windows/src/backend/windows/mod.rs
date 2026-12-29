@@ -66,6 +66,8 @@ impl PlatformBackend for WindowsBackend {
             "wallpaper",
             "power",
             "quiet",
+            "wakeRelay",
+            "wakeAck",
         ]
     }
 

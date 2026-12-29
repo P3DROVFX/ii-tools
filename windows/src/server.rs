@@ -13,7 +13,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::backend::PlatformBackend;
-use crate::discovery::{local_ipv4_addrs, wake_adapters};
+use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters};
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
 use crate::lane::{handle_lane_connection, LaneRegistry, MAX_LANE_FILE_BYTES};
 use crate::protocol::{
@@ -711,6 +711,29 @@ async fn handle_client(
                                         state.screens.stop().await;
                                     }
                                     _ => {}
+                                }
+                            }
+                            "wakeFor" => {
+                                let id = v.get("id").and_then(Value::as_i64);
+                                let mut any_sent = false;
+                                if let Some(arr) = v.get("targets").and_then(Value::as_array) {
+                                    for t in arr {
+                                        let Some(mac) = t.get("mac").and_then(Value::as_str) else { continue };
+                                        let bcast = t.get("broadcast").and_then(Value::as_str);
+                                        if send_wol(mac, bcast).await {
+                                            any_sent = true;
+                                        }
+                                    }
+                                }
+                                if let Some(req_id) = id {
+                                    let status = if any_sent { "sent" } else { "failed" };
+                                    let _ = ws
+                                        .send(Message::Text(
+                                            json!({"t":"wakeResult","id":req_id,"status":status})
+                                                .to_string()
+                                                .into(),
+                                        ))
+                                        .await;
                                 }
                             }
                             _ => {}
