@@ -121,6 +121,17 @@
     <string name="deck_folder_delete_all">Delete all</string>
     <string name="deck_move_to_folder">Move to %1$s</string>
     <string name="deck_move_to_top">Move to top level</string>
+    <string name="deck_size">Tile size</string>
+    <string name="deck_size_1x1">1×1</string>
+    <string name="deck_size_2x1">2×1 Wide</string>
+    <string name="deck_size_1x2">1×2 Tall</string>
+    <string name="deck_size_2x2">2×2 Hero</string>
+    <string name="deck_resize_hint">Resize tile</string>
+    <string name="deck_state_on">Active</string>
+    <string name="deck_folder_count">%1$d keys</string>
+    <string name="deck_workspace_short">WS</string>
+    <string name="deck_auto_profile">Auto</string>
+    <string name="deck_edit_hint">Tap to resize · Hold to drag</string>
     <string name="wallpaper_title">Wallpaper</string>
     <string name="wallpaper_share">Set on PC</string>
     <string name="wallpaper_pick">Choose an image</string>

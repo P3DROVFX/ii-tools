@@ -120,6 +120,17 @@
     <string name="deck_folder_delete_all">Apagar tudo</string>
     <string name="deck_move_to_folder">Mover para %1$s</string>
     <string name="deck_move_to_top">Mover para fora da pasta</string>
+    <string name="deck_size">Tamanho da tecla</string>
+    <string name="deck_size_1x1">1×1</string>
+    <string name="deck_size_2x1">2×1 Largo</string>
+    <string name="deck_size_1x2">1×2 Alto</string>
+    <string name="deck_size_2x2">2×2 Destaque</string>
+    <string name="deck_resize_hint">Redimensionar tecla</string>
+    <string name="deck_state_on">Ativo</string>
+    <string name="deck_folder_count">%1$d teclas</string>
+    <string name="deck_workspace_short">AT</string>
+    <string name="deck_auto_profile">Auto</string>
+    <string name="deck_edit_hint">Toque para redimensionar · Segure para arrastar</string>
     <string name="wallpaper_title">Wallpaper</string>
     <string name="wallpaper_share">Definir no PC</string>
     <string name="wallpaper_pick">Escolher imagem</string>
