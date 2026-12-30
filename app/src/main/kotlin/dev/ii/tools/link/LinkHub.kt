@@ -604,6 +604,10 @@ object LinkHub {
         foreground = true
         stopJob?.cancel()
         ensureSessions()
+        // An activity is in front, so the screen is on: clear any stale quiet state on the shell.
+        screenOff = false
+        val unquiet = quietMessage()
+        online().filter { it.has("quiet") }.forEach { it.socket?.send(unquiet) }
         // A start refused while in the background (the listener's restart) succeeds now.
         LinkService.sync(app)
     }
