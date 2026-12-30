@@ -14,6 +14,22 @@ Dentro de cada fase, as features estão em ordem de prioridade. Esforço: **XS**
 
 ---
 
+## Windows 11 x64
+
+O [host Windows](windows/README.md) acompanha as versões de Android e Wear OS.
+O [contrato de recursos](docs/windows-host.md) separa o que cada PC oferece.
+
+- [x] Host Rust com conexão e descoberta do ii link, permissões por recurso e
+  janela WPF sob demanda. Bandeja com ícone, atalhos e início com o Windows.
+- [x] Pareamento, dispositivos, notificações, atividades ao vivo, bateria, rede,
+  mídia, volume, área de transferência de texto, envio de arquivos, entrada e energia.
+- [x] Espelhamento da tela principal por Wi-Fi com OpenH264 integrado. Android
+  adapta os controles ao Windows sem alterar o perfil do shell Linux.
+- [x] CI de Windows e fluxo por tag para instalador, ZIP portátil e checksums.
+- [ ] Validar captura, toque, reconexão e consumo em um PC com Windows 11 e
+  celular real. Conferir a primeira execução do novo fluxo no GitHub Actions.
+- [ ] Assinar os executáveis Windows com Authenticode quando houver certificado.
+
 ## Princípios (valem para toda feature)
 
 ### Performance absoluta

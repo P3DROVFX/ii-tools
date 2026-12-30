@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.ii.tools.R
 import dev.ii.tools.clip.ClipSync
+import dev.ii.tools.link.HostOs
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.link.LinkStatus
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +134,8 @@ fun ShareScreen(shared: Shared?, onBack: () -> Unit, onDone: () -> Unit, direct:
     }
     val targets = allTargets.filter { t ->
         val s = shell ?: return@filter true
-        if (t.id == "clip") "clip" in s.caps && s.supportsShareTarget("clip")
+        if (t.id == "clip") "clip" in s.caps && s.supportsShareTarget("clip") &&
+            (s.os != HostOs.WINDOWS || shared?.file == null)
         else s.supportsShareTarget(t.id)
     }
 

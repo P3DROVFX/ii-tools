@@ -1,28 +1,27 @@
 # Suporte ao Windows 11 no ii tools (`iilink/1`)
 
-Este documento define o contrato multiplataforma do protocolo **`iilink/1`** para que o
-**ii tools** (Android, Web/PWA e Wear OS) converse nativamente com um programa host no
-**Windows 11**, lado a lado com o shell Linux **ii** (Quickshell/Hyprland), sem quebrar
-clientes ou shells já existentes.
+O [aplicativo para Windows 11 x64](../windows/README.md) conecta o Android pelo
+mesmo protocolo do shell ii. O celular pode manter um PC Linux e um PC Windows
+conectados ao mesmo tempo. Cada um anuncia seus recursos no `hello`.
 
----
+## 1. Arquitetura
 
-## 1. Princípio arquitetural
-
-O protocolo `iilink/1` já é orientado a **capacidades anunciadas no `hello`** (`caps` e
-`actions`), e o app Android mantém múltiplos PCs pareados e conectados ao mesmo tempo
-(`LinkHub` / `PcLink`). Por isso:
-
-- O programa Windows 11 fala **o mesmo `iilink/1`** (TLS 1.3 + WebSocket na porta `47210`,
-  descoberta UDP `iilink?` / `iilink!`, Fast Lane `IIL1`, Tailscale, PC ↔ PC `pcLink` e
-  servidor Web `/web/v1`).
-- **Retrocompatibilidade total:** todo campo novo em `hello` é **opcional**. Um shell Linux
-  que não envia os campos novos continua se comportando exatamente como antes.
-- **Wear OS e Web/PWA herdam suporte automaticamente:** o app Wear OS fala com o Android
-  via flags de capacidade (`canLock`, `canMedia`, `canAudio`, `canWake`), e a PWA Web já
-  filtra a interface por `hello.caps`.
-
----
+- **Host** — `ii-tools-windows.exe` mantém a bandeja Win32, a identidade e os
+  pares. Usa WebSocket sobre TLS em `/iilink/1`, descoberta UDP na mesma porta
+  e Fast Lane `IIL1`. Sem pares e fora do pareamento, os listeners ficam fechados.
+- **Janela** — `ui/ii-tools-ui.exe` usa WPF para .NET Framework 4.8. O host abre uma
+  única janela sob demanda e transmite mudanças por pipes herdados. Não há painel
+  HTTP ou servidor de interface. O processo WPF termina ao fechar a janela.
+- **Pareamento** — O QR inclui endereços, porta, impressão digital SHA-256 do
+  certificado e segredo de uso único. O host invalida o segredo em cinco minutos,
+  ao parear ou ao sair do pareamento. O Android fixa o certificado e o PC salva
+  o hash do token para reconexões.
+- **Preferências** — A bandeja e a janela gravam o mesmo `settings.json`.
+  Os oito controles valem para todos os pares e atualizam o `hello` em tempo real.
+  O host verifica as permissões também ao tratar comandos e transferências.
+  Iniciar com o Windows é uma preferência do usuário em `HKCU`.
+- **Clientes** — Wear OS acessa o PC por meio do Android. A PWA usa o servidor
+  web do shell Linux, ausente no programa Windows.
 
 ## 2. Extensões retrocompatíveis ao `iilink/1`
 
@@ -37,7 +36,11 @@ Todas as extensões abaixo são aditivas e não exigem bump para `iilink/2`.
   "name": "Meu-PC-Windows",
   "os": "windows",
   "host": "ii-windows",
-  "caps": ["remote", "audio", "pcMedia", "clip", "clipHistory", "notifs", "notifFilter", "share", "fileLane", "power", "screen", "screenMirror", "screenWifi", "screenUdp", "screenAudio"],
+  "caps": [
+    "quiet", "notifs", "live", "clip", "clipHistory", "share", "fileLane", "wallpaper",
+    "phoneData", "media", "audio", "pcMedia", "remote", "touchpad", "present",
+    "screen", "screenMirror", "screenWifi", "power", "wakeRelay", "wakeAck"
+  ],
   "actions": [
     {"id": "lock", "name": "Lock", "icon": "lock", "toggle": true}
   ],
@@ -55,7 +58,7 @@ Todas as extensões abaixo são aditivas e não exigem bump para `iilink/2`.
 
 No shell Linux `ii` (Hyprland), a cap `"screen"` sempre habilitou tanto **Estender**
 (`hyprctl output create headless`) quanto **Espelhar**. No Windows 11, **Espelhar** usa
-APIs nativas (WGC / DXGI), enquanto **Estender** exige um driver de display virtual (IDD/UMDF2).
+a tela principal do Windows via GDI. A versão atual não cria uma saída virtual.
 
 Para permitir hosts que suportam apenas um dos modos sem quebrar shells antigos:
 
@@ -70,54 +73,72 @@ Para permitir hosts que suportam apenas um dos modos sem quebrar shells antigos:
   lançador, modo tablet, arrastar janelas flutuantes) continuam isolados atrás de
   `"screenTools"` e `"screenWindows"`, que o Windows simplesmente não anuncia.
 
-### 2.3 Convenção de IDs no tópico `audio`
+### 2.3 Fluxo de vídeo
 
-No protocolo `iilink/1`, `AudioNode.id`, `audio.out` e `audio.in` são inteiros (`Int`).
-No Windows (WASAPI / Core Audio), endpoints são identificados por GUID strings e sessões
-de aplicativo por GUID/PID. O host Windows deve manter um mapa estável em memória
-`string_id → i32` durante a execução e enviar inteiros positivos no tópico `audio`,
-mantendo 100% de compatibilidade com Android, Web e Wear OS.
+O Android solicita `screen` com `a: "start"`, `mode: "mirror"`, resolução relativa,
+fps, bitrate em Mbps e ajuste adaptativo. O host responde, por exemplo, com
 
-O campo `ee` (EasyEffects) deve ser enviado como `null`.
+```json
+{
+  "t": "screen", "state": "ready", "mode": "mirror", "transport": "wifi",
+  "token": "<token da sessão>", "output": "DISPLAY1", "screens": 1,
+  "w": 1920, "h": 1080
+}
+```
 
----
+`transport: "wifi"` seleciona o cliente `ScreenSocket` do Android. Ele abre
+`/iilink/1/screen` na mesma porta TLS e envia `hello` com o token. Só então o
+Windows cria a superfície GDI e o codificador OpenH264 em uma thread dedicada.
+Uma sessão ocupa a tela por vez. A conexão de controle pode cancelar o vídeo
+a qualquer momento. Após uma queda do canal de vídeo, o mesmo cliente tem
+dez segundos para reconectar com o token anterior.
 
-## 3. Matriz de funcionalidades para o Windows 11
+Uma mensagem binária carrega um byte de tipo, um timestamp de oito bytes em
+microssegundos, em ordem de rede, e o payload Annex B. O tipo 0 leva SPS/PPS,
+o tipo 2 um quadro-chave e o tipo 1 um quadro dependente. Todas as fatias de uma
+imagem vão juntas. O canal aceita `ping`, `idr` e `quality` com bitrate em bits/s.
+Os comandos de toque e teclado exigem **Controle remoto**. O host encerra o fluxo
+ao bloquear a sessão do Windows, desparear, perder o link ou desativar a permissão.
 
-### 3.1 Fase 1 — Prioridades (MVP Windows 11)
+O limite é 1920 × 1080 em paisagem ou 1080 × 1920 em retrato e 60 fps.
+A taxa efetiva depende da máquina e da rede. O Android oculta as opções de USB,
+HEVC e extensão ao selecionar o Windows, sem sobrescrever a preferência do Linux.
 
-Features essenciais com mapeamento limpo em APIs nativas Win32 / WinRT:
+### 2.4 IDs de áudio
 
-| Feature | Caps | APIs Windows 11 | Notas de implementação |
-| --- | --- | --- | --- |
-| **Clipboard (texto, imagem e histórico)** | `clip`, `clipHistory` | `AddClipboardFormatListener`, WinRT `Windows.ApplicationModel.DataTransfer.Clipboard` + `GetHistoryItemsAsync` | Sincronização bidirecional com detecção de cópia interna (sem eco). O histórico nativo do Windows (`Win+V`) mapeia direto para `clipHistory` / `clipPull` / `clipCopyPc`. |
-| **Volume & Áudio** | `audio` | WASAPI / Core Audio (`IMMDeviceEnumerator`, `IAudioEndpointVolume`, `IAudioSessionManager2`) | Volume e mute da saída padrão, microfone padrão, troca de dispositivo padrão e volume/mute por aplicativo. `ee: null`. Teclas de volume do celular e coroa do Wear OS funcionam automaticamente. |
-| **Mídia do PC no celular** | `pcMedia`, `handoff` | WinRT **GSMTC** (`GlobalSystemMediaTransportControlsSessionManager`) | Título, artista, álbum, capa (`pcMediaArt`), posição/seek, play/pause/next/previous. `pcLyrics` e `pcQueue` não são anunciados. |
-| **Mídia do celular no PC** | `media` | Painel / tray próprio do programa Windows | Sem MPRIS no Windows; o app Windows exibe o player do celular em sua própria interface e envia `mediaCmd`. |
-| **Notificações & Live Updates** | `notifs`, `notifFilter`, `live` | Windows App SDK / WinRT `ToastNotificationManager` | Popups nativos com imagem, ações e resposta rápida (`ToastTextBox`), dismiss bidirecional e histórico/Live Updates (ex.: iFood) em painel próprio do app Windows. |
-| **Lock & Controle básico** | `remote` (`actions: [lock]`), `power`, `display`, `wake` | `LockWorkStation()`, `WTSRegisterSessionNotification` (`WTS_SESSION_LOCK` / `UNLOCK`), `InitiateSystemShutdownEx`, DDC/CI ou WMI `WmiMonitorBrightnessMethods`, MACs dos adaptadores para WoL | `state.on` inclui `"lock"` enquanto bloqueado. Comandos sensíveis retornam `err: "locked"`. `unlock` / `unlockBio` ficam fora. |
-| **Enviar ao PC, Arquivos & Wallpaper** | `share` (`shareTargets: ["browser", "downloads", "clip"]`), `fileLane`, `shots`, `wallpaper`, `wallSync`, `wallSave` | `ShellExecute` para links, `%USERPROFILE%\Downloads` para arquivos, `SystemParametersInfo(SPI_SETDESKWALLPAPER)` | Fast Lane (`fileLane`) permite transferências até 16 GiB na velocidade máxima da rede. |
+O host mapeia os IDs de dispositivos WASAPI e os PIDs das sessões para inteiros
+positivos durante a execução. No tópico `audio`, os campos `out` e `in` referenciam
+esses IDs e `ee` vale `null`. O controle de volume e mudo inclui os aplicativos.
+A troca do dispositivo padrão pelo celular retorna `unsupported`.
 
-### 3.2 Fase 2 — Produtividade e Ecossistema Multi-PC
+## 3. Recursos
 
-| Feature | Caps | APIs Windows 11 | Notas |
-| --- | --- | --- | --- |
-| **Touchpad, Teclado & Apresentador** | `touchpad`, `present` | Win32 `SendInput` (mouse relativo, wheel, `KEYEVENTF_UNICODE` e virtual keys) | Gestos de 3/4 dedos podem ser traduzidos para atalhos do Windows (`Win+Tab`, `Ctrl+Win+Left/Right`). |
-| **PC ↔ PC Link (Windows ↔ Linux)** | `pcLink`, `wakeRelay` | Mesmo módulo `pclink.rs` do `ii_link` | Permite clipboard universal, envio de arquivos e Wake-on-LAN remoto entre o PC Linux `ii` e o PC Windows 11. |
-| **Dados do Celular, Chamadas, Galeria & DND** | `phoneData`, `calls`, `gallery`, `dnd` | UI própria no app Windows + Windows Focus Assist (`QuietHours`) | Bateria, periféricos Bluetooth, contatos, galeria somente-leitura e controle de chamadas (atender/encerrar/silenciar/discar). |
-| **Performance básica** | `perf` | PDH / WMI / DXGI / NVML | CPU, RAM, GPU, VRAM, rede e bateria. Sem MangoHud (`fps.active: false`), salvo integração futura com PresentMon/RTSS. |
+### 3.1 Disponíveis
 
-### 3.3 Fase 3 — Avançado (Esforço alto / Drivers)
-
-| Feature | Caps | Complexidade no Windows 11 |
+| Permissão | Capacidades | Implementação |
 | --- | --- | --- |
-| **Mirror (Espelhar tela + áudio)** | `screen`, `screenMirror`, `screenWifi`, `screenUdp`, `screenAudio` | **Média-alta.** Captura via **Windows.Graphics.Capture (WGC)** ou **DXGI Desktop Duplication**, encode por hardware (**NVENC / AMF / QuickSync** via Media Foundation ou `ffmpeg`), áudio via **WASAPI Loopback** e toque via `SendInput` / `InjectTouchInput`. Reutiliza integralmente o protocolo UDP + AES-256-GCM + Reed–Solomon já existente. |
-| **Arquivos do celular (SFTP)** | `files` | **Média.** Sem `sshfs` nativo no Windows; preferir cliente SFTP embutido na UI do app Windows em vez de exigir WinFsp + SSHFS-Win. |
-| **Webcam virtual** | `camera` | **Alta.** Exige virtual camera driver (`MFCreateVirtualCamera` no Windows 11 ou integração com OBS Virtual Camera). |
-| **Microfone virtual** | `mic` | **Alta.** Exige driver de áudio virtual (ex.: VB-Cable ou driver virtual WASAPI/APO). |
-| **Extend (Monitor virtual)** | `screenExtend` | **Muito alta.** Exige Indirect Display Driver (IDD / UMDF2) assinado. |
-| **Desbloqueio remoto** | `unlock`, `unlockBio` | **Muito alta.** Exige Windows Credential Provider (DLL C++ no Winlogon). Não recomendado inicialmente. |
-| **Áudio de chamadas via BT HFP** | — | **Muito alta.** Windows 11 restringe o papel HFP-HF para apps de terceiros. |
+| Notificações | `notifs`, `live` | Avisos WinRT e listas por celular. `notifAct` dispensa a notificação no Android. |
+| Área de transferência | `clip`, `clipHistory` | Texto Unicode com supressão de eco. Histórico do host em memória com até 100 entradas e 2 MiB. |
+| Arquivos e links | `share`, `fileLane`, `wallpaper` | HTTP(S), Downloads e papel de parede. Até 64 MiB por WebSocket ou 16 GiB via Fast Lane. |
+| Status e mídia do celular | `phoneData`, `media` | Bateria, rede e `mediaCmd` para o reprodutor Android. |
+| Áudio e mídia do PC | `audio`, `pcMedia` | WASAPI e GSMTC. A consulta de áudio e mídia é suspensa sem clientes. O modo `quiet` mantém as atualizações de mídia. |
+| Controle remoto | `remote`, `touchpad`, `present` | Entrada via `SendInput`, apresentação e ação `lock`. |
+| Espelhamento | `screen`, `screenMirror`, `screenWifi` | H.264 integrado por WebSocket. |
+| Energia | `power`, `wakeRelay`, `wakeAck` | Desligar, reiniciar e encaminhar Wake-on-LAN. `hello.wake` lista MACs e endereços de broadcast. |
+
+### 3.2 Possíveis extensões
+
+Ficam para outras etapas a área de transferência de imagens, respostas a
+notificações, chamadas, galeria, foco e DND, dados de desempenho, servidor web,
+SFTP e conexão direta entre PCs. O cliente não deve inferir esses recursos a
+partir da versão do Windows.
+
+### 3.3 Vídeo e dispositivos virtuais
+
+Para uma versão futura, avaliar captura DXGI ou Windows.Graphics.Capture,
+codificação por hardware, áudio WASAPI loopback e vídeo UDP. Estender a tela,
+webcam, microfone virtual e desbloqueio remoto precisam de integração adicional
+com o Windows. Nenhum desses recursos é anunciado na versão atual.
 
 ### 3.4 Exclusivos do Shell Linux `ii` (Não portar)
 
@@ -138,24 +159,16 @@ automaticamente ocultos no app quando o host não os anuncia:
 
 ---
 
-## 4. Reaproveitamento do núcleo Rust (`ii_link`)
+## 4. Organização e verificação
 
-Grande parte do helper Rust atual (`scripts/iiLink/ii_link_src`) já é independente de Linux:
+Em [windows/src](../windows/src), `server.rs` trata o link, `settings.rs` define
+as permissões e `devices.rs` isola cada sessão. `tray.rs` e `ui.rs` lidam com a
+bandeja e a [janela WPF](../windows/ui). `screen.rs` e `lane.rs` servem os canais
+de vídeo e transferência. As APIs de plataforma ficam em `backend/windows`.
 
-- **Reaproveitável diretamente:** `main.rs` (TLS 1.3, WebSocket `/iilink/1`, pareamento, UDP discovery, beacon `iilink!`), `lane.rs` (Fast Lane), `pclink.rs` (PC ↔ PC), `udp.rs` (AES-GCM + Reed–Solomon), `web.rs`, `webtls.rs`, `websetup.rs`, `mdns.rs`, `files.rs`, `gallery.rs`.
-- **Substituir por backends Windows:** `input.rs` → `SendInput`, `screen.rs` → WGC/DXGI + Media Foundation/ffmpeg + WASAPI Loopback, `camera.rs` / `mic.rs` (Fase 3), `mpris.rs` → GSMTC/UI, `icons.rs` → fonte Material Symbols empacotada.
-
----
-
-## 5. Comportamento nos clientes (`Android`, `Web/PWA`, `Wear OS`)
-
-- **Android (`app/`):**
-  - `PairedPc` guarda `os` (`linux` / `windows` / `macos`) para exibir ícone/subtítulo corretos no seletor de PCs mesmo offline.
-  - `HomeScreen` oculta automaticamente cards cuja cap não foi anunciada (`workspaces`, `modes`, `presets`, `deck`, `screen`, `camera`, `mic`, `pcMedia`, `pcLive`, etc.).
-  - `ToolsScreen` destaca apenas as ferramentas suportadas pelo PC selecionado quando online, agrupando as demais separadamente (ferramentas locais como Wear OS e Relay permanecem sempre acessíveis).
-  - `SecondScreenScreen` habilita/oculta **Estender** e **Espelhar** de forma independente conforme `screenExtend` / `screenMirror`.
-  - `ShareScreen` filtra os alvos de envio com base em `hello.shareTargets` (mantendo todos quando ausente).
-- **Web/PWA (`web/`):**
-  - Mesmas regras de `hello.os`, `hello.shareTargets` e `screenMirror` / `screenExtend` aplicadas em `HomeScreen`, `ToolsScreen`, `ScreenScreen` e `SendScreen`.
-- **Wear OS (`wear/`):**
-  - Já é agnóstico de SO; PCs Windows aparecem no seletor e suportam mídia, coroa de volume, mute, lock e Wake-on-LAN sem alteração no módulo `:wear`.
+O teste de integração usa o backend simulado em todas as plataformas. Ele
+negocia TLS, pareia, abre o canal de vídeo, decodifica um quadro gerado em
+memória e verifica desativação, envio de arquivos, notificações, bloqueio
+e reconexão. O teste de empacotamento abre e fecha a janela duas vezes com
+um diretório de dados temporário. A captura GDI real, o desempenho e o toque
+precisam de validação em Windows 11 com um celular.

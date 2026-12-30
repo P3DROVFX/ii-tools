@@ -91,7 +91,6 @@ pub enum HostEvent {
     MediaChanged(Option<PcMediaState>),
     ClipboardText(String),
     ClipboardHistoryChanged,
-    DismissPhoneNotif(String),
 }
 
 /// Wire error codes returned in `{"t":"err","id":N,"code":"..."}`.
@@ -227,7 +226,15 @@ mod tests {
     fn hello_carries_windows_metadata_and_share_targets() {
         let msg = hello_msg(
             "Win11-PC",
-            &["remote", "audio", "pcMedia", "clip", "clipHistory", "notifs", "share"],
+            &[
+                "remote",
+                "audio",
+                "pcMedia",
+                "clip",
+                "clipHistory",
+                "notifs",
+                "share",
+            ],
             &[ShellAction {
                 id: "lock".into(),
                 name: "Lock".into(),

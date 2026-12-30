@@ -1,30 +1,28 @@
-//! Screen Mirror session registry and `/iilink/1/screen` WebSocket streamer (`iilink/1`).
-//!
-//! Supports Mirror mode (`screen`, `screenMirror`, `screenWifi`) over the link's TLS port:
-//! - Control channel (`t: "screen"`, `a: "start"|"stop"|"monitors"`) arms a one-time token.
-//! - Side WebSocket `/iilink/1/screen` authenticates with `{"t":"hello","token":"..."}`,
-//!   streams Annex-B H.264 frames (`[u8 kind][u64 pts µs BE][Annex-B]`) from `ffmpeg`,
-//!   and relays binary touch/keyboard frames (`[1]` touch, `[2]` text, `[3]` key) to the backend.
-
-use std::sync::Arc;
+//! The link arms a single mirror. Only its authenticated side socket starts
+//! capture. Dropping the control connection also stops the capture thread.
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use openh264::encoder::{
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod,
+    RateControlMode, UsageType,
+};
+use openh264::formats::{BgraSliceU8, YUVBuffer};
+use openh264::{OpenH264API, Timestamp};
 use serde_json::{json, Value};
-use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
-use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_rustls::server::TlsStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::backend::PlatformBackend;
-use crate::identity::random_hex;
+use crate::identity::{constant_time_eq, random_hex};
+use crate::settings::{Feature, Settings};
 
-const SESSION_TTL: Duration = Duration::from_secs(60);
+type Socket = WebSocketStream<TlsStream<TcpStream>>;
 
-#[derive(Debug, Clone)]
 pub struct MonitorInfo {
     pub name: String,
     pub w: u32,
@@ -32,259 +30,398 @@ pub struct MonitorInfo {
     pub focused: bool,
 }
 
-pub struct ScreenSlot {
-    pub token: String,
-    pub w: u32,
-    pub h: u32,
-    pub fps: u32,
-    pub bitrate: u32,
-    pub expires_at: Instant,
+pub trait FrameSource {
+    /// Packed top-down BGRA. Implementations stay on the worker that created them.
+    fn capture(&mut self) -> Result<&[u8], String>;
 }
 
-pub struct ScreenRegistry {
-    next_sid: Mutex<u64>,
-    slot: Mutex<Option<ScreenSlot>>,
+#[derive(Clone, Copy)]
+struct Format {
+    width: usize,
+    height: usize,
+    fps: u32,
+    bitrate: u32,
+    adaptive: bool,
 }
 
-impl ScreenRegistry {
-    pub fn new() -> Self {
+impl Format {
+    fn new(monitor: &MonitorInfo, request: &Value) -> Self {
+        let (w, h) = (monitor.w.max(2) as f64, monitor.h.max(2) as f64);
+        let scale = request["res"]
+            .as_f64()
+            .unwrap_or(1.0)
+            .clamp(0.5, 1.0)
+            .min(1920.0 / w.max(h))
+            .min(1080.0 / w.min(h));
+        let even = |n: f64| ((n * scale).round() as usize).max(16) & !1;
+        // Android sends Mbps on the control link and bits/s on the quality channel.
+        let rate = request["bitrate"].as_u64().unwrap_or(16);
         Self {
-            next_sid: Mutex::new(1),
-            slot: Mutex::new(None),
+            width: even(w),
+            height: even(h),
+            fps: request["fps"].as_u64().unwrap_or(60).clamp(15, 60) as u32,
+            bitrate: if rate < 1000 { rate * 1_000_000 } else { rate }.clamp(1_000_000, 80_000_000)
+                as u32,
+            adaptive: request["adaptive"].as_bool().unwrap_or(true),
         }
     }
 
-    pub async fn arm_mirror(&self, w: u32, h: u32, fps: u32, bitrate: u32) -> (u64, String) {
-        let mut sid_guard = self.next_sid.lock().await;
-        let sid = *sid_guard;
-        *sid_guard += 1;
-        drop(sid_guard);
-
-        let token = random_hex(16);
-        *self.slot.lock().await = Some(ScreenSlot {
-            token: token.clone(),
-            w: w.max(320) & !1,
-            h: h.max(240) & !1,
-            fps: fps.clamp(15, 120),
-            bitrate: bitrate.clamp(1_000_000, 50_000_000),
-            expires_at: Instant::now() + SESSION_TTL,
-        });
-        (sid, token)
-    }
-
-    pub async fn stop(&self) {
-        *self.slot.lock().await = None;
-    }
-
-    async fn take_matching(&self, token: &str) -> Option<ScreenSlot> {
-        let mut guard = self.slot.lock().await;
-        let matches = guard
-            .as_ref()
-            .map(|s| s.token == token && s.expires_at > Instant::now())
-            .unwrap_or(false);
-        if matches { guard.take() } else { None }
+    fn encoder(&self) -> Result<Encoder, String> {
+        let config = EncoderConfig::new()
+            .usage_type(UsageType::ScreenContentRealTime)
+            .complexity(Complexity::Low)
+            .adaptive_quantization(false)
+            .background_detection(false)
+            .rate_control_mode(RateControlMode::Bitrate)
+            .bitrate(BitRate::from_bps(self.bitrate))
+            .max_frame_rate(FrameRate::from_hz(self.fps as f32))
+            .intra_frame_period(IntraFramePeriod::from_num_frames(self.fps * 2));
+        Encoder::with_api_config(OpenH264API::from_source(), config).map_err(|e| e.to_string())
     }
 }
 
-pub async fn handle_screen_ws(
-    mut ws: WebSocketStream<TlsStream<TcpStream>>,
-    registry: Arc<ScreenRegistry>,
-    backend: Arc<dyn PlatformBackend>,
-) {
-    let first = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
-    let Ok(Some(Ok(Message::Text(txt)))) = first else {
+struct Slot {
+    owner: u64,
+    token: String,
+    format: Format,
+    expires: Instant,
+    cancel: Option<oneshot::Sender<()>>,
+    control: mpsc::Sender<Value>,
+}
+
+#[derive(Default)]
+pub struct ScreenRegistry(Mutex<Option<Slot>>);
+
+impl ScreenRegistry {
+    pub fn start(
+        &self,
+        owner: u64,
+        monitor: &MonitorInfo,
+        request: &Value,
+        control: mpsc::Sender<Value>,
+    ) -> Value {
+        let mut slot = self.0.lock().unwrap();
+        if slot
+            .as_ref()
+            .is_some_and(|s| s.owner != owner && (s.cancel.is_some() || s.expires > Instant::now()))
+        {
+            return json!({"t":"screen","err":"busy"});
+        }
+        let token = random_hex(16);
+        let format = Format::new(monitor, request);
+        let ready = json!({
+            "t":"screen", "state":"ready", "mode":"mirror", "transport":"wifi",
+            "token":token, "output":monitor.name, "screens":1, "w":format.width, "h":format.height
+        });
+        *slot = Some(Slot {
+            owner,
+            token,
+            format,
+            expires: Instant::now() + Duration::from_secs(60),
+            cancel: None,
+            control,
+        });
+        ready
+    }
+
+    pub fn stop(&self, owner: Option<u64>, notify: bool) {
+        let mut slot = self.0.lock().unwrap();
+        if let Some(current) = &*slot {
+            if owner.is_some_and(|id| current.owner != id) {
+                return;
+            }
+            if notify {
+                let _ = current
+                    .control
+                    .try_send(json!({"t":"screen","state":"stopped"}));
+            }
+            *slot = None;
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn active_owner(&self) -> Option<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|s| s.cancel.is_some())
+            .map(|s| s.owner)
+    }
+
+    fn attach(&self, token: &str) -> Option<(Format, oneshot::Receiver<()>)> {
+        let mut guard = self.0.lock().unwrap();
+        let slot = guard.as_mut()?;
+        if slot.expires < Instant::now()
+            || slot.cancel.is_some()
+            || !constant_time_eq(&slot.token, token)
+        {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        slot.cancel = Some(tx);
+        Some((slot.format, rx))
+    }
+
+    fn detach(&self, token: &str, failed: bool) {
+        let mut guard = self.0.lock().unwrap();
+        let Some(slot) = guard.as_mut().filter(|s| s.token == token) else {
+            return;
+        };
+        if failed {
+            let _ = slot.control.try_send(json!({"t":"screen","err":"encoder"}));
+            *guard = None;
+        } else {
+            // ScreenSocket retries the same token for nine seconds after a Wi-Fi drop.
+            slot.cancel = None;
+            slot.expires = Instant::now() + Duration::from_secs(10);
+        }
+    }
+}
+
+pub async fn handle_screen_ws(mut ws: Socket, state: Arc<crate::server::ServerState>) {
+    let Ok(Some(Ok(Message::Text(txt)))) =
+        tokio::time::timeout(Duration::from_secs(5), ws.next()).await
+    else {
         return;
     };
     let Ok(v) = serde_json::from_str::<Value>(&txt) else {
         return;
     };
-    if v.get("t").and_then(Value::as_str) != Some("hello") {
+    if v["t"] != "hello"
+        || state.backend.is_locked()
+        || !state.settings.borrow().enabled(Feature::Mirror)
+    {
         return;
     }
-    let token = v.get("token").and_then(Value::as_str).unwrap_or("");
-    let Some(slot) = registry.take_matching(token).await else {
+    let Some(token) = v["token"].as_str() else {
         return;
     };
-
-    let t0 = Instant::now();
-    let Some((mut child, encoder_name)) = spawn_mirror_encoder(&slot) else {
-        let _ = ws.close(None).await;
+    let Some((format, cancel)) = state.screens.attach(token) else {
         return;
     };
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill().await;
-        return;
+    state.changed();
+    let failed = tokio::select! {
+        biased;
+        _ = cancel => false,
+        result = stream(ws, state.backend.clone(), format, state.settings.subscribe()) => result,
     };
+    state.screens.detach(token, failed);
+    state.changed();
+}
 
-    let _ = ws
-        .send(Message::Text(
-            json!({"t":"encoder","encoder":encoder_name,"refresh":false})
-                .to_string()
-                .into(),
-        ))
-        .await;
+struct VideoFrame {
+    config: Vec<u8>,
+    picture: Vec<u8>,
+    capture: Instant,
+}
 
-    let mut read_buf = vec![0u8; 64 * 1024];
-    let mut nal_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
-    let mut sps_pps: Vec<u8> = Vec::new();
-    let mut touch_down = false;
+fn packet(kind: u8, pts: u64) -> Vec<u8> {
+    let mut data = vec![kind];
+    data.extend_from_slice(&pts.to_be_bytes());
+    data
+}
 
-    loop {
-        tokio::select! {
-            n = stdout.read(&mut read_buf) => {
-                let Ok(n) = n else { break };
-                if n == 0 { break; }
-                nal_buf.extend_from_slice(&read_buf[..n]);
-                let pts_us = t0.elapsed().as_micros() as u64;
-                for unit in drain_annex_b_units(&mut nal_buf) {
-                    let Some(nal_type) = h264_nal_type(&unit) else { continue };
-                    match nal_type {
-                        7 | 8 => {
-                            sps_pps.extend_from_slice(&unit);
-                            if nal_type == 8 && !sps_pps.is_empty() {
-                                let pkt = build_video_packet(0, pts_us, &sps_pps);
-                                if ws.send(Message::Binary(pkt.into())).await.is_err() {
-                                    break;
-                                }
-                                sps_pps.clear();
-                            }
+fn capture(
+    backend: Arc<dyn PlatformBackend>,
+    mut format: Format,
+    frames: mpsc::Sender<VideoFrame>,
+    mut tuning: watch::Receiver<u32>,
+    start: Instant,
+) -> Result<(), String> {
+    let size = (format.width, format.height);
+    let mut source = backend.frame_source(size.0, size.1)?;
+    let mut yuv = YUVBuffer::new(size.0, size.1);
+    let mut encoder = format.encoder()?;
+    let period = Duration::from_secs_f64(1.0 / f64::from(format.fps));
+    while !frames.is_closed() && !backend.is_locked() {
+        let now = Instant::now();
+        let pts = now.duration_since(start).as_micros() as u64;
+        if tuning.has_changed().unwrap_or(false) {
+            let rate = *tuning.borrow_and_update();
+            if rate == format.bitrate {
+                encoder.force_intra_frame();
+            } else {
+                format.bitrate = rate;
+                encoder = format.encoder()?;
+            }
+        }
+        yuv.read_bgra8(BgraSliceU8::new(source.capture()?, size));
+        let encoded = encoder
+            .encode_at(&yuv, Timestamp::from_millis(pts / 1000))
+            .map_err(|e| e.to_string())?;
+        if encoded.frame_type() != FrameType::Skip {
+            // MediaCodec expects one whole access unit, even when a picture has multiple slices.
+            let mut config = packet(0, pts);
+            let mut picture = packet(
+                if encoded.frame_type() == FrameType::IDR {
+                    2
+                } else {
+                    1
+                },
+                pts,
+            );
+            for i in 0..encoded.num_layers() {
+                let Some(layer) = encoded.layer(i) else {
+                    continue;
+                };
+                for j in 0..layer.nal_count() {
+                    if let Some(nal) = layer.nal_unit(j) {
+                        if layer.is_video() {
+                            picture.extend_from_slice(nal)
+                        } else {
+                            config.extend_from_slice(nal)
                         }
-                        5 => {
-                            let pkt = build_video_packet(2, pts_us, &unit);
-                            if ws.send(Message::Binary(pkt.into())).await.is_err() {
-                                break;
-                            }
-                        }
-                        1 => {
-                            let pkt = build_video_packet(1, pts_us, &unit);
-                            if ws.send(Message::Binary(pkt.into())).await.is_err() {
-                                break;
-                            }
-                        }
-                        _ => {}
                     }
                 }
             }
-            frame = ws.next() => {
-                let Some(Ok(msg)) = frame else { break };
+            if picture.len() > 9
+                && frames
+                    .blocking_send(VideoFrame {
+                        config,
+                        picture,
+                        capture: now,
+                    })
+                    .is_err()
+            {
+                break;
+            }
+        }
+        std::thread::sleep(period.saturating_sub(now.elapsed()));
+    }
+    Ok(())
+}
+
+struct Pointer {
+    backend: Arc<dyn PlatformBackend>,
+    down: bool,
+}
+
+impl Pointer {
+    fn release(&mut self) {
+        if self.down {
+            self.backend.pad_button("left", false);
+            self.down = false;
+        }
+    }
+}
+
+impl Drop for Pointer {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+async fn send(ws: &mut Socket, msg: Message) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(4), ws.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn stream(
+    mut ws: Socket,
+    backend: Arc<dyn PlatformBackend>,
+    format: Format,
+    mut settings: watch::Receiver<Settings>,
+) -> bool {
+    let started = Instant::now();
+    let (tx, mut frames) = mpsc::channel(1);
+    let (tune, rx) = watch::channel(format.bitrate);
+    let mut pointer = Pointer {
+        backend: backend.clone(),
+        down: false,
+    };
+    if std::thread::Builder::new()
+        .name("ii-mirror".into())
+        .spawn(move || {
+            if let Err(e) = capture(backend, format, tx, rx, started) {
+                eprintln!("[mirror] {e}");
+            }
+        })
+        .is_err()
+    {
+        return true;
+    }
+    let mut adaptive = format.adaptive;
+    let mut ceiling = format.bitrate;
+    let mut rate = ceiling;
+    let mut last_idr = started;
+    let mut last_stats = started;
+    let (mut count, mut bytes, mut worst_ms) = (0u32, 0usize, 0u128);
+    let mut first = true;
+    loop {
+        tokio::select! {
+            frame = frames.recv() => {
+                let Some(frame) = frame else { return true };
+                if pointer.backend.is_locked() { return false; }
+                if first {
+                    let info = json!({"t":"encoder","encoder":"openh264","refresh":false});
+                    if !send(&mut ws, Message::Text(info.to_string().into())).await { return false; }
+                    first = false;
+                }
+                if frame.config.len() > 9 && !send(&mut ws, Message::Binary(frame.config.into())).await {return false;}
+                bytes += frame.picture.len();
+                let cap = frame.capture.elapsed().as_millis();
+                if !send(&mut ws, Message::Binary(frame.picture.into())).await {return false;}
+                count += 1;
+                worst_ms = worst_ms.max(frame.capture.elapsed().as_millis());
+                let elapsed = last_stats.elapsed().as_millis();
+                if elapsed >= 1000 {
+                    let stats = json!({"t":"stats","encoder":"openh264","refresh":false,
+                        "bitrate":rate,"max":ceiling,"fps":count * 1000 / elapsed as u32,
+                        "kbps":bytes * 8 / elapsed as usize,"cap":cap as u64,"capmax":worst_ms as u64});
+                    if !send(&mut ws, Message::Text(stats.to_string().into())).await {return false;}
+                    if adaptive {
+                        let next = if worst_ms > 150 { (rate * 7 / 10).max(1_000_000) }
+                            else if worst_ms < 70 { (rate * 5 / 4).min(ceiling) } else { rate };
+                        if next != rate { rate = next; tune.send_replace(rate); }
+                    }
+                    last_stats = Instant::now();
+                    (count, bytes, worst_ms) = (0, 0, 0);
+                }
+            }
+            _ = settings.changed() => {
+                if !settings.borrow().enabled(Feature::Remote) { pointer.release(); }
+            }
+            msg = ws.next() => {
+                let Some(Ok(msg)) = msg else {return false};
                 match msg {
-                    Message::Text(txt) => {
-                        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-                            if v.get("t").and_then(Value::as_str) == Some("ping") {
-                                let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
-                                let now_us = t0.elapsed().as_micros() as u64;
-                                let _ = ws.send(Message::Text(json!({"t":"pong","id":id,"now":now_us}).to_string().into())).await;
+                    Message::Text(text) => {
+                        let Ok(v) = serde_json::from_str::<Value>(&text) else {continue};
+                        match v["t"].as_str() {
+                            Some("ping") => {
+                                let pong = json!({"t":"pong","id":v["id"],"now":started.elapsed().as_micros() as u64});
+                                if !send(&mut ws, Message::Text(pong.to_string().into())).await {return false;}
                             }
+                            Some("idr") if last_idr.elapsed() >= Duration::from_millis(450) => {
+                                tune.send_replace(rate);
+                                last_idr = Instant::now();
+                            }
+                            Some("quality") => {
+                                if let Some(bps) = v["bitrate"].as_u64() {
+                                    ceiling = bps.clamp(1_000_000, 80_000_000) as u32;
+                                    adaptive = v["adaptive"].as_bool().unwrap_or(adaptive);
+                                    rate = ceiling;
+                                    tune.send_replace(rate);
+                                }
+                            }
+                            Some("bye") => return false,
+                            _ => {}
                         }
                     }
-                    Message::Binary(data) => {
-                        handle_input_packet(&data, &mut touch_down, backend.as_ref());
+                    Message::Binary(data) if settings.borrow().enabled(Feature::Remote) && !pointer.backend.is_locked() => {
+                        handle_input_packet(&data, &mut pointer);
                     }
-                    Message::Close(_) => break,
+                    Message::Close(_) => return false,
                     _ => {}
                 }
             }
         }
     }
-
-    if touch_down {
-        backend.screen_touch(0.0, 0.0, false);
-    }
-    let _ = child.kill().await;
 }
 
-fn spawn_mirror_encoder(slot: &ScreenSlot) -> Option<(tokio::process::Child, &'static str)> {
-    let fps = slot.fps.to_string();
-    let bitrate = format!("{}k", slot.bitrate / 1000);
-    let gop = (slot.fps * 2).to_string();
-
-    #[cfg(windows)]
-    let encoders: &[(&str, &str)] = &[
-        ("h264_nvenc", "nvenc"),
-        ("h264_amf", "amf"),
-        ("h264_qsv", "qsv"),
-        ("libx264", "x264"),
-    ];
-    #[cfg(not(windows))]
-    let encoders: &[(&str, &str)] = &[("libx264", "x264")];
-
-    for &(codec, label) in encoders {
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-hide_banner", "-loglevel", "error"]);
-        #[cfg(windows)]
-        {
-            cmd.args(["-f", "gdigrab", "-framerate", &fps, "-i", "desktop"]);
-        }
-        #[cfg(not(windows))]
-        {
-            let size = format!("{}x{}", slot.w, slot.h);
-            cmd.args([
-                "-f", "lavfi", "-re", "-i",
-                &format!("testsrc2=size={size}:rate={fps}"),
-            ]);
-        }
-        cmd.args([
-            "-c:v", codec,
-            "-b:v", &bitrate,
-            "-g", &gop,
-            "-pix_fmt", "yuv420p",
-            "-bf", "0",
-            "-f", "h264",
-            "pipe:1",
-        ]);
-        if codec == "libx264" {
-            cmd.args(["-preset", "ultrafast", "-tune", "zerolatency"]);
-        }
-        cmd.stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        if let Ok(child) = cmd.spawn() {
-            return Some((child, label));
-        }
-    }
-    None
-}
-
-fn build_video_packet(kind: u8, pts_us: u64, payload: &[u8]) -> Vec<u8> {
-    let mut pkt = Vec::with_capacity(9 + payload.len());
-    pkt.push(kind);
-    pkt.extend_from_slice(&pts_us.to_be_bytes());
-    pkt.extend_from_slice(payload);
-    pkt
-}
-
-/// Splits buffered Annex-B bytes into complete NAL units (keeping trailing incomplete unit in `buf`).
-fn drain_annex_b_units(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 < buf.len() {
-        if buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 0 && buf[i + 3] == 1 {
-            starts.push(i);
-            i += 4;
-        } else {
-            i += 1;
-        }
-    }
-    if starts.len() < 2 {
-        return Vec::new();
-    }
-    let mut units = Vec::with_capacity(starts.len() - 1);
-    for w in starts.windows(2) {
-        units.push(buf[w[0]..w[1]].to_vec());
-    }
-    let keep_from = *starts.last().unwrap();
-    buf.drain(..keep_from);
-    units
-}
-
-fn h264_nal_type(unit: &[u8]) -> Option<u8> {
-    if unit.len() > 4 && unit[0] == 0 && unit[1] == 0 && unit[2] == 0 && unit[3] == 1 {
-        Some(unit[4] & 0x1F)
-    } else {
-        None
-    }
-}
-
-fn handle_input_packet(data: &[u8], touch_down: &mut bool, backend: &dyn PlatformBackend) {
+fn handle_input_packet(data: &[u8], pointer: &mut Pointer) {
     if data.is_empty() {
         return;
     }
@@ -293,15 +430,12 @@ fn handle_input_packet(data: &[u8], touch_down: &mut bool, backend: &dyn Platfor
         1 if data.len() >= 2 => {
             let n = data[1] as usize;
             if n == 0 {
-                if *touch_down {
-                    *touch_down = false;
-                    backend.screen_touch(0.0, 0.0, false);
-                }
-            } else if data.len() >= 7 {
+                pointer.release();
+            } else if n <= 10 && data.len() == 2 + n * 5 {
                 let x = u16::from_be_bytes([data[3], data[4]]) as f32 / 65535.0;
                 let y = u16::from_be_bytes([data[5], data[6]]) as f32 / 65535.0;
-                *touch_down = true;
-                backend.screen_touch(x, y, true);
+                pointer.backend.screen_touch(x, y, !pointer.down);
+                pointer.down = true;
             }
         }
         // [2][u16 n][utf-8] (dictation fragments carry a leading NUL)
@@ -311,7 +445,7 @@ fn handle_input_packet(data: &[u8], touch_down: &mut bool, backend: &dyn Platfor
                 let raw = &data[3..3 + n];
                 let clean = raw.strip_prefix(&[0]).unwrap_or(raw);
                 if let Ok(text) = std::str::from_utf8(clean) {
-                    backend.kbd_text(text);
+                    pointer.backend.kbd_text(text);
                 }
             }
         }
@@ -322,29 +456,22 @@ fn handle_input_packet(data: &[u8], touch_down: &mut bool, backend: &dyn Platfor
                 if let Ok(key) = std::str::from_utf8(&data[2..2 + n]) {
                     let mask = data[2 + n];
                     let mut mods = Vec::new();
-                    if mask & 1 != 0 { mods.push("shift".into()); }
-                    if mask & 2 != 0 { mods.push("ctrl".into()); }
-                    if mask & 4 != 0 { mods.push("alt".into()); }
-                    if mask & 8 != 0 { mods.push("super".into()); }
-                    backend.kbd_key(key, &mods);
+                    if mask & 1 != 0 {
+                        mods.push("shift".into());
+                    }
+                    if mask & 2 != 0 {
+                        mods.push("ctrl".into());
+                    }
+                    if mask & 4 != 0 {
+                        mods.push("alt".into());
+                    }
+                    if mask & 8 != 0 {
+                        mods.push("super".into());
+                    }
+                    pointer.backend.kbd_key(key, &mods);
                 }
             }
         }
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn annex_b_splitter_extracts_complete_nal_units() {
-        let mut buf = vec![0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9];
-        let units = drain_annex_b_units(&mut buf);
-        assert_eq!(units.len(), 2);
-        assert_eq!(h264_nal_type(&units[0]), Some(7));
-        assert_eq!(h264_nal_type(&units[1]), Some(8));
-        assert_eq!(h264_nal_type(&buf), Some(5));
     }
 }

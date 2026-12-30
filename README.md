@@ -26,10 +26,15 @@
 
 <br>
 
-**Phone companion** for the [ii](https://github.com/P3DROVFX/ii-p3drovfx) Quickshell desktop,
-in place of KDE Connect: an **app on Android**, and a **web app** on iPhone, iPad and any
-device with a recent browser ([how to connect one](#web-app-iphone-ipad-and-other-devices)).
-Both talk to the shell over their own encrypted link (**ii link**). The plan is in [ROADMAP.md](ROADMAP.md).
+Connect your Android phone to [**Windows 11**](windows/README.md) or the
+[**ii** Quickshell desktop](https://github.com/P3DROVFX/ii-p3drovfx) over an encrypted
+**ii link**. You can pair more than one PC and switch between them in the app.
+The Linux shell also serves a [web app for iPhone, iPad and other devices](#web-app-iphone-ipad-and-other-devices).
+
+The Windows app brings phone notifications, live updates, battery and media to a native
+window. Use your phone to control PC audio and playback, move the pointer, type, present
+slides and mirror the primary display over Wi-Fi. Closing the window leaves the link in
+the notification area. Right-click its icon to change permissions or quit.
 
 The Android app is Kotlin + Jetpack Compose, Material 3 Expressive with Material You dynamic colour, in
 Google Sans Flex (the ii shell's face). The home is a dashboard of the PC: its card (the
@@ -44,22 +49,27 @@ routines, presets, a small touchpad, the slide clicker, the deck's first keys an
 
 ## Install
 
-**You need:** an Android 12+ phone (`minSdk 31`), and a PC running the
-[ii-p3drovfx](https://github.com/P3DROVFX/ii-p3drovfx) shell (`dev` branch) with its *Settings → ii tools* page,
-on the same network as the phone (or both on Tailscale, or a USB cable with USB debugging). Google Play services are only
-used by the QR scanner button; without them, scan the code with the camera app.
+Use an Android 12+ phone and a PC on the same network. Choose **Windows 11 x64**
+or the [ii-p3drovfx shell](https://github.com/P3DROVFX/ii-p3drovfx) on Linux
+(`dev` branch). The Linux shell also supports Tailscale and USB with USB debugging.
+The QR scanner uses Google Play services. You can also use the phone camera.
 
 1. **Download** `ii-tools-<version>.apk` from the [latest release](https://github.com/P3DROVFX/ii-tools/releases/latest)
    and open it on the phone (allow installing from your browser or file manager when asked).
-   Every release is signed with the same key, so updates install over the old version.
+   Release APKs use the same signing key, so updates install over the old version.
    Its certificate's SHA-256 is
    `9A:1C:02:4A:41:31:DD:66:7F:6C:72:FD:95:99:47:BF:AA:25:1D:C9:7F:1F:E5:3C:7C:F1:8E:CC:94:B3:74:F1`
    (`apksigner verify --print-certs ii-tools-<version>.apk`).
-2. **Turn the link on at the PC:** *Settings → ii tools*, switch the link on, then
-   *Pair a phone*. A QR code appears. The link listens on port `47210` by default (TCP,
-   and UDP to find the PC again when its address changes). A firewall that denies
-   incoming traffic (ufw's default, many firewalld zones) blocks it: the ii tools page
-   warns and copies the command to allow it, e.g. `sudo ufw allow 47210/tcp && sudo ufw allow 47210/udp`.
+2. **Open pairing on the PC.** The link uses TCP port `47210` by default and UDP on
+   the same port for discovery.
+   - **Windows 11** — Run `ii-tools-windows-<version>-x64-setup.exe` or extract the entire
+     `ii-tools-windows-<version>-x64.zip` and launch `ii-tools-windows.exe`. Choose
+     *Pair a phone*. Allow Windows Firewall access on your private network if prompted.
+     Windows packages are unsigned. Check their SHA-256 against
+     `ii-tools-windows-<version>-SHA256SUMS.txt` from the same release.
+   - **Linux** — Open *Settings → ii tools*, enable the link and choose *Pair a phone*.
+     If the firewall blocks incoming connections, that page offers the matching command,
+     for example `sudo ufw allow 47210/tcp && sudo ufw allow 47210/udp`.
 3. **Pair:** open ii tools on the phone and press *Scan QR code* on the home (or scan the code
    with the camera app: it opens the same `iilink://pair?…` link in ii tools). The PC's
    certificate is pinned on the first connection.
@@ -76,12 +86,13 @@ Without a PC in reach the app still opens, shows the PC's last state and offers 
 
 ## Web app: iPhone, iPad and other devices
 
+The web app requires the ii shell on Linux.
+
 **Preview:** ii tools includes a Progressive Web App (`web/`) that runs in the browser of an
 iPhone, iPad or other device, and can be added to the Home Screen with no store install. The PC's `ii_link`
 helper serves it over HTTPS, on your home network with a certificate of its own or on your
 tailnet through Tailscale Serve.
 
-**Nothing to download from here:** the releases of this repository are the Android app only.
 The web app comes with the ii shell (its built files live in the shell's `scripts/iiLink/web`),
 so on the PC you need an up-to-date shell and its link helper, which *Settings → ii tools*
 downloads. The device opens the app from your own PC, and the only thing it installs is that
@@ -585,7 +596,11 @@ Optional keys: `sub`, `crit` (Live Updates short critical text), `indeterminate`
 
 ## Build
 
-Needs the Android SDK (`sdk.dir` in `local.properties` or `$ANDROID_HOME`) and a JDK 17+.
+For the [Windows host](windows/README.md#compilar), run `./build.ps1 -Installer` in
+`windows/` using PowerShell 7. It builds the Rust host, WPF window, installer, portable
+ZIP and checksums using the Android version name.
+
+The phone and watch builds need the Android SDK (`sdk.dir` in `local.properties` or `$ANDROID_HOME`) and a JDK 17+.
 The SDK Manager packages for local speech recognition are `ndk;28.2.13676358` and
 `cmake;3.31.6`. CMake fetches the SHA-256-pinned whisper.cpp source on first build.
 The speech model is downloaded separately on the phone.
@@ -606,11 +621,12 @@ the app builds as before and Health Connect provides every type. Samsung only le
 it has not approved read with Samsung Health's developer mode for data read on; partner
 approval for `dev.ii.tools` and the release key's SHA-256 lifts that.
 
-Releases are made by CI from a tag (`.github/workflows/release.yml`): bump `versionName` and
-`versionCode`, write `.github/releases/<version>.md` (its README has the format), commit, then
-`git tag v<version> && git push origin v<version>`. It builds the APK with the release key,
-checks the certificate, draws the banner (`tools/make-release-banner.py`) and publishes the
-release. Pushes to `master` never release.
+For a release, bump `versionName` and `versionCode` in both the phone and watch builds.
+Write [the release notes](.github/releases/README.md), commit, then run
+`git tag v<version> && git push origin v<version>`. The [release workflow](.github/workflows/release.yml)
+builds and checks the Windows packages and both signed APKs, draws the banner and
+publishes them together. Pushes to `master` never release.
+
     adb shell cmd notification allow_listener dev.ii.tools/dev.ii.tools.live.LiveListener
     adb shell pm grant dev.ii.tools android.permission.ACCESS_LOCAL_NETWORK
 
@@ -625,6 +641,11 @@ it over adb.
 
 ii tools is free software under the **GNU General Public License v3.0 or later**
 (`GPL-3.0-or-later`); see [LICENSE](LICENSE).
+
+The Windows app includes [OpenH264](https://github.com/cisco/openh264), its
+[Rust bindings](https://github.com/ralfbiedert/openh264-rs) and a subset of
+[Fluent System Icons](https://github.com/microsoft/fluentui-system-icons). See the bundled
+[third-party notices](windows/ThirdParty.txt).
 
 Offline dictation uses [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and
 the optional [Whisper Small Q5_1 weights](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small-q5_1.bin).

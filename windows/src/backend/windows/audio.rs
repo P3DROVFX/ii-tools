@@ -3,25 +3,21 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use tokio::sync::broadcast;
 use windows::core::{Interface, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, EDataFlow, IAudioSessionControl2, IAudioSessionManager2,
     IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-use crate::protocol::{AudioNode, AudioState, CmdErr, HostEvent};
+use crate::protocol::{AudioNode, AudioState, CmdErr};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum NodeTarget {
@@ -60,6 +56,7 @@ impl IdMap {
     }
 }
 
+#[derive(Clone)]
 pub struct AudioController {
     ids: Arc<Mutex<IdMap>>,
 }
@@ -71,31 +68,8 @@ impl AudioController {
         }
     }
 
-    /// Watches WASAPI state changes and pushes `HostEvent::AudioChanged` only when values change.
-    pub fn start_watcher(&self, tx: broadcast::Sender<HostEvent>) {
-        let ids = self.ids.clone();
-        std::thread::spawn(move || {
-            let ctrl = AudioController { ids };
-            let mut last: Option<AudioState> = None;
-            loop {
-                std::thread::sleep(Duration::from_millis(750));
-                if tx.receiver_count() == 0 {
-                    continue;
-                }
-                let current = ctrl.snapshot();
-                if current.is_some() && current != last {
-                    last = current.clone();
-                    if let Some(st) = current {
-                        let _ = tx.send(HostEvent::AudioChanged(st));
-                    }
-                }
-            }
-        });
-    }
-
     pub fn snapshot(&self) -> Option<AudioState> {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
 
@@ -140,7 +114,6 @@ impl AudioController {
             .ok_or(CmdErr::NotFound)?;
         let clamped = vol.clamp(0.0, 1.0);
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .map_err(|_| CmdErr::Unsupported)?;
@@ -179,7 +152,6 @@ impl AudioController {
             .target_for(id)
             .ok_or(CmdErr::NotFound)?;
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .map_err(|_| CmdErr::Unsupported)?;
@@ -227,7 +199,9 @@ impl AudioController {
         let mut map = self.ids.lock().unwrap();
         for i in 0..count {
             let Ok(dev) = col.Item(i) else { continue };
-            let Some(guid) = device_guid(&dev) else { continue };
+            let Some(guid) = device_guid(&dev) else {
+                continue;
+            };
             let name = device_name(&dev).unwrap_or_else(|| guid.clone());
             let (vol, mute) = match dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
                 Ok(v) => (
@@ -264,7 +238,7 @@ impl AudioController {
             let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
                 continue;
             };
-            if ctrl2.IsSystemSoundsSession().is_ok() {
+            if ctrl2.IsSystemSoundsSession() == S_OK {
                 continue;
             }
             let Ok(pid) = ctrl2.GetProcessId() else {
@@ -320,14 +294,24 @@ where
             }
         }
     }
-    if found { Ok(()) } else { Err(CmdErr::NotFound) }
+    if found {
+        Ok(())
+    } else {
+        Err(CmdErr::NotFound)
+    }
 }
 
 unsafe fn process_friendly_name(pid: u32) -> Option<String> {
     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
     let mut buf = vec![0u16; 512];
     let mut len = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+    let ok = QueryFullProcessImageNameW(
+        handle,
+        PROCESS_NAME_WIN32,
+        PWSTR(buf.as_mut_ptr()),
+        &mut len,
+    )
+    .is_ok();
     let _ = CloseHandle(handle);
     if !ok || len == 0 {
         return None;
@@ -350,5 +334,9 @@ unsafe fn device_name(dev: &IMMDevice) -> Option<String> {
     let store = dev.OpenPropertyStore(STGM_READ).ok()?;
     let prop = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
     let s = prop.to_string();
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }

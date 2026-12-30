@@ -624,6 +624,8 @@
     <string name="home_wallpaper">The PC’s wallpaper</string>
     <string name="second_card_body">Extend or mirror the PC here over USB, with touch as its touchscreen.</string>
     <string name="second_body">Plug the phone into the PC. Extend adds a screen the phone\'s size; Mirror shows the PC\'s focused screen.</string>
+    <string name="second_windows_body">Mirror the main Windows display over Wi-Fi. Connect both devices to the same network.</string>
+    <string name="second_windows_hint">Windows streams H.264 video up to 1080p at 60 fps. To use touch or the keyboard, turn on Remote control in ii tools on the PC.</string>
     <string name="second_usb_hint">USB only for now: connect a cable and allow USB debugging for this PC.</string>
     <string name="second_wifi_hint">USB gives the lowest latency; Wi-Fi uses the local network when no cable is plugged in. For USB, allow USB debugging for this PC.</string>
     <string name="second_starting">Getting the screen ready…</string>

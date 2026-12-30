@@ -114,6 +114,7 @@ import dev.ii.tools.camera.WebcamPhase
 import dev.ii.tools.clip.ClipSync
 import dev.ii.tools.focus.FocusHub
 import dev.ii.tools.focus.PhaseLabels
+import dev.ii.tools.link.HostOs
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.link.LinkStatus
 import dev.ii.tools.link.Look
@@ -1156,7 +1157,10 @@ private fun SecondScreenCard(shell: ShellInfo?, onOpen: (Dest) -> Unit) {
                 }
                 MonitorDrawing(scale = 0.7f)
             }
-            Text(stringResource(R.string.second_card_body), style = Expressive.live(14.sp))
+            Text(
+                stringResource(if (shell?.os == HostOs.WINDOWS) R.string.second_windows_body else R.string.second_card_body),
+                style = Expressive.live(14.sp),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (canExtend) {
                     FilledPill(stringResource(R.string.second_extend), onClick = { dev.ii.tools.screen.SecondScreen.pendingMode = "extend"; onOpen(Dest.SECOND_SCREEN) }, icon = R.drawable.rounded_add_to_queue, container = cs.tertiary, content = cs.onTertiary, modifier = Modifier.weight(1f))

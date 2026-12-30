@@ -1,24 +1,28 @@
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::devices::Devices;
+#[cfg(any(windows, test))]
+use crate::settings::Feature;
+use crate::settings::{Feature::*, Settings};
 use futures_util::{SinkExt, StreamExt};
+#[cfg(not(windows))]
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, watch};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::backend::PlatformBackend;
 use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters};
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
-use crate::lane::{handle_lane_connection, LaneRegistry, MAX_LANE_FILE_BYTES};
+use crate::lane::{handle_lane_connection, Completion, LaneRegistry, Upload, MAX_LANE_FILE_BYTES};
 use crate::protocol::{
-    audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, hello_msg,
-    ok_msg, pc_media_msg, state_msg, CmdErr, HostEvent, PhoneNotification,
+    audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, ok_msg,
+    pc_media_msg, state_msg, CmdErr, HostEvent,
 };
 use crate::screen::{handle_screen_ws, ScreenRegistry};
 
@@ -45,7 +49,11 @@ impl PadTracker {
     fn update(&mut self, fingers: Vec<(u64, f32, f32)>, backend: &dyn PlatformBackend) {
         if fingers.is_empty() {
             if !self.moved && self.max_fingers > 0 {
-                let btn = if self.max_fingers >= 2 { "right" } else { "left" };
+                let btn = if self.max_fingers >= 2 {
+                    "right"
+                } else {
+                    "left"
+                };
                 backend.pad_button(btn, true);
                 backend.pad_button(btn, false);
             }
@@ -60,7 +68,8 @@ impl PadTracker {
             let mut sum_dy = 0.0f32;
             let mut matched = 0usize;
             for &(id, x, y) in &fingers {
-                if let Some(&(_, px, py)) = self.prev_fingers.iter().find(|&&(pid, _, _)| pid == id) {
+                if let Some(&(_, px, py)) = self.prev_fingers.iter().find(|&&(pid, _, _)| pid == id)
+                {
                     sum_dx += x - px;
                     sum_dy += y - py;
                     matched += 1;
@@ -97,51 +106,191 @@ pub struct ServerState {
     pub backend: Arc<dyn PlatformBackend>,
     pub events: broadcast::Sender<HostEvent>,
     pub lanes: Arc<LaneRegistry>,
-    pub screens: Arc<ScreenRegistry>,
-    pub notifications: Mutex<Vec<PhoneNotification>>,
-    pub live_updates: Mutex<Vec<Value>>,
+    pub screens: ScreenRegistry,
+    pub devices: Devices,
+    pub settings: watch::Sender<Settings>,
+    pub updates: watch::Sender<()>,
+    pub wanted: watch::Sender<bool>,
+    watchers: std::sync::Once,
 }
 
 struct IncomingFile {
-    id: i64,
-    name: String,
-    purpose: String,
-    target: String,
-    expected_size: u64,
-    received: u64,
-    part_path: PathBuf,
     file: File,
+    upload: Upload,
+    received: u64,
 }
 
 impl ServerState {
+    pub fn new(
+        name: String,
+        port: u16,
+        identity: Identity,
+        backend: Arc<dyn PlatformBackend>,
+    ) -> std::io::Result<Arc<Self>> {
+        let settings = Settings::load(&identity.state_dir)?;
+        let peers = identity.load_peers();
+        Ok(Arc::new(Self {
+            name,
+            port,
+            identity,
+            backend,
+            wanted: watch::channel(!peers.is_empty()).0,
+            peers: Mutex::new(peers),
+            pairing: Mutex::new(None),
+            events: broadcast::channel(64).0,
+            lanes: Arc::new(LaneRegistry::default()),
+            screens: ScreenRegistry::default(),
+            devices: Devices::default(),
+            settings: watch::channel(settings).0,
+            updates: watch::channel(()).0,
+            watchers: std::sync::Once::new(),
+        }))
+    }
+
+    pub fn changed(&self) {
+        let _ = self.updates.send(());
+    }
+
+    fn refresh_listener(&self) {
+        let wanted =
+            self.pairing.lock().unwrap().is_some() || !self.peers.lock().unwrap().is_empty();
+        self.wanted.send_if_modified(|current| {
+            let changed = *current != wanted;
+            *current = wanted;
+            changed
+        });
+        self.changed();
+    }
+
     pub fn pair_uri_for(&self, secret: &str) -> String {
         let hosts = local_ipv4_addrs().join(",");
-        let encoded_name = self.name.replace(' ', "%20");
+        let mut encoded_name = String::new();
+        for b in self.name.bytes() {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                encoded_name.push(b as char);
+            } else {
+                encoded_name.push_str(&format!("%{b:02X}"));
+            }
+        }
         format!(
             "iilink://pair?v=1&h={hosts}&p={}&fp={}&s={secret}&n={encoded_name}",
             self.port, self.identity.fingerprint
         )
     }
 
-    /// Opens a 5-minute pairing window and returns the `iilink://pair?v=1&...` URI.
-    pub async fn open_pairing(&self) -> String {
+    pub fn open_pairing(self: &Arc<Self>) -> String {
         let secret = random_hex(16);
         let expires_ms = now_ms() + 5 * 60 * 1000;
-        *self.pairing.lock().await = Some(PairingWindow {
+        *self.pairing.lock().unwrap() = Some(PairingWindow {
             secret: secret.clone(),
             expires_ms,
+        });
+        self.refresh_listener();
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            if let Some(state) = weak.upgrade() {
+                let mut pairing = state.pairing.lock().unwrap();
+                if pairing.as_ref().is_some_and(|w| w.expires_ms == expires_ms) {
+                    *pairing = None;
+                    drop(pairing);
+                    state.refresh_listener();
+                }
+            }
         });
         self.pair_uri_for(&secret)
     }
 
-    /// Dismisses a mirrored phone notification locally and tells all connected phones.
-    pub async fn dismiss_phone_notification(&self, key: &str) {
-        self.notifications.lock().await.retain(|n| n.key != key);
-        self.backend.on_phone_notification_dismissed(key);
-        let _ = self.events.send(HostEvent::DismissPhoneNotif(key.to_string()));
+    #[cfg(windows)]
+    pub fn cancel_pairing(&self) {
+        *self.pairing.lock().unwrap() = None;
+        self.refresh_listener();
+    }
+
+    pub fn unpair(&self, id: &str) -> std::io::Result<()> {
+        let mut peers = self.peers.lock().unwrap();
+        let remaining: Vec<_> = peers.iter().filter(|p| p.id != id).cloned().collect();
+        self.identity.save_peers(&remaining)?;
+        *peers = remaining;
+        drop(peers);
+        self.devices.forget(self, id);
+        self.refresh_listener();
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn set_feature(&self, feature: Feature, on: bool) -> std::io::Result<()> {
+        let mut settings = self.settings.borrow().clone();
+        if settings.enabled(feature) == on {
+            return Ok(());
+        }
+        settings.set(&self.identity.state_dir, feature, on)?;
+        self.settings.send_replace(settings);
+        self.devices.refresh_watchers(self);
+        if !on {
+            self.devices.clear(self, feature);
+            if feature == Mirror {
+                self.screens.stop(None, true);
+            }
+        }
+        self.changed();
+        Ok(())
+    }
+
+    fn authenticate(&self, first: &Value) -> std::io::Result<(Option<String>, Value)> {
+        let error = |code: &str| (None, json!({"t":"authErr","code":code}));
+        match first["t"].as_str() {
+            Some("pair") => {
+                let mut guard = self.pairing.lock().unwrap();
+                let Some(w) = guard.as_ref() else {
+                    return Ok(error("not_pairing"));
+                };
+                if now_ms() > w.expires_ms
+                    || !constant_time_eq(&w.secret, first["secret"].as_str().unwrap_or(""))
+                {
+                    return Ok(error("bad_secret"));
+                }
+                let id = random_hex(6);
+                let token = random_hex(32);
+                let short = |s: &str| s.chars().take(128).collect::<String>();
+                let peer = Peer {
+                    id: id.clone(),
+                    name: short(first["name"].as_str().unwrap_or("Phone")),
+                    model: short(first["model"].as_str().unwrap_or("")),
+                    token_hash: sha256_hex(&token),
+                    paired_at: now_ms(),
+                    last_seen: now_ms(),
+                };
+                let mut peers = self.peers.lock().unwrap();
+                peers.push(peer);
+                if let Err(e) = self.identity.save_peers(&peers) {
+                    peers.pop();
+                    return Err(e);
+                }
+                *guard = None;
+                let paired = json!({"t":"paired","id":id,"token":token,"name":self.name});
+                Ok((Some(id), paired))
+            }
+            Some("auth") => {
+                let id = first["id"].as_str().unwrap_or("");
+                let token = first["token"].as_str().unwrap_or("");
+                let mut peers = self.peers.lock().unwrap();
+                let Some(peer) = peers.iter_mut().find(|p| p.id == id) else {
+                    return Ok(error("unknown_device"));
+                };
+                if !constant_time_eq(&peer.token_hash, &sha256_hex(token)) {
+                    return Ok(error("bad_token"));
+                }
+                peer.last_seen = now_ms();
+                self.identity.save_peers(&peers)?;
+                Ok((Some(id.to_string()), json!({"t":"authOk","name":self.name})))
+            }
+            _ => Ok(error("expected_auth")),
+        }
     }
 }
 
+#[cfg(not(windows))]
 pub fn print_terminal_qr(uri: &str) {
     println!("\nPair URI:\n  {uri}\n");
     if let Ok(qr) = QrCode::encode_text(uri, QrCodeEcc::Low) {
@@ -178,10 +327,20 @@ pub async fn run_server_on(
         let acceptor = acceptor.clone();
         let state = state.clone();
         tokio::spawn(async move {
-            let mut peek = [0u8; 4];
-            if stream.peek(&mut peek).await.ok() == Some(4) && &peek == b"IIL1" {
-                handle_lane_connection(stream, acceptor, state.lanes.clone(), state.backend.clone())
-                    .await;
+            let mut peek = [0u8; 1];
+            let Ok(Ok(1)) =
+                tokio::time::timeout(Duration::from_secs(10), stream.peek(&mut peek)).await
+            else {
+                return;
+            };
+            if peek == *b"I" {
+                handle_lane_connection(
+                    stream,
+                    acceptor,
+                    state.lanes.clone(),
+                    state.backend.clone(),
+                )
+                .await;
                 return;
             }
             if let Err(e) = handle_client(stream, acceptor, state).await {
@@ -196,146 +355,70 @@ async fn handle_client(
     acceptor: TlsAcceptor,
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let tls_stream = acceptor.accept(stream).await?;
+    let handshake = Duration::from_secs(10);
+    let tls_stream = tokio::time::timeout(handshake, acceptor.accept(stream)).await??;
     let mut req_path = String::new();
-    let mut ws = tokio_tungstenite::accept_hdr_async(
-        tls_stream,
-        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-            req_path = req.uri().path().to_string();
-            Ok(resp)
-        },
+    let mut ws = tokio::time::timeout(
+        handshake,
+        tokio_tungstenite::accept_hdr_async(
+            tls_stream,
+            |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+             resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                req_path = req.uri().path().to_string();
+                Ok(resp)
+            },
+        ),
     )
-    .await?;
+    .await??;
 
     if req_path == "/iilink/1/screen" {
-        handle_screen_ws(ws, state.screens.clone(), state.backend.clone()).await;
+        handle_screen_ws(ws, state).await;
         return Ok(());
     }
 
+    if req_path != "/iilink/1" {
+        return Ok(());
+    }
     // First frame must be `pair` or `auth`.
-    let first = match ws.next().await {
+    let first = match tokio::time::timeout(Duration::from_secs(10), ws.next()).await? {
         Some(Ok(Message::Text(txt))) => serde_json::from_str::<Value>(&txt)?,
         _ => return Ok(()),
     };
 
-    let t = first.get("t").and_then(Value::as_str).unwrap_or("");
-    let authed_peer_id = match t {
-        "pair" => {
-            let secret = first.get("secret").and_then(Value::as_str).unwrap_or("");
-            let dev_name = first.get("name").and_then(Value::as_str).unwrap_or("Phone");
-            let model = first.get("model").and_then(Value::as_str).unwrap_or("");
-            let mut guard = state.pairing.lock().await;
-            let valid = guard
-                .as_ref()
-                .map(|w| now_ms() <= w.expires_ms && constant_time_eq(&w.secret, secret))
-                .unwrap_or(false);
-            if !valid {
-                let code = if guard.is_none() { "not_pairing" } else { "bad_secret" };
-                let _ = ws
-                    .send(Message::Text(
-                        json!({"t":"authErr","code":code}).to_string().into(),
-                    ))
-                    .await;
-                return Ok(());
-            }
-            *guard = None;
-            drop(guard);
-
-            let id = random_hex(6);
-            let token = random_hex(32);
-            let peer = Peer {
-                id: id.clone(),
-                name: dev_name.to_string(),
-                model: model.to_string(),
-                token_hash: sha256_hex(&token),
-                paired_at: now_ms(),
-                last_seen: now_ms(),
-            };
-            {
-                let mut peers = state.peers.lock().await;
-                peers.push(peer);
-                let _ = state.identity.save_peers(&peers);
-            }
-            let reply = json!({
-                "t": "paired",
-                "id": id,
-                "token": token,
-                "name": state.name,
-            });
-            ws.send(Message::Text(reply.to_string().into())).await?;
-            println!("[server] paired new device: {dev_name} ({id})");
-            id
-        }
-        "auth" => {
-            let id = first.get("id").and_then(Value::as_str).unwrap_or("");
-            let token = first.get("token").and_then(Value::as_str).unwrap_or("");
-            let hash = sha256_hex(token);
-            let mut peers = state.peers.lock().await;
-            let found = peers.iter_mut().find(|p| p.id == id);
-            match found {
-                Some(p) if constant_time_eq(&p.token_hash, &hash) => {
-                    p.last_seen = now_ms();
-                    let _ = state.identity.save_peers(&peers);
-                    let reply = json!({ "t": "authOk", "name": state.name });
-                    ws.send(Message::Text(reply.to_string().into())).await?;
-                    id.to_string()
-                }
-                Some(_) => {
-                    let _ = ws
-                        .send(Message::Text(
-                            json!({"t":"authErr","code":"bad_token"}).to_string().into(),
-                        ))
-                        .await;
-                    return Ok(());
-                }
-                None => {
-                    let _ = ws
-                        .send(Message::Text(
-                            json!({"t":"authErr","code":"unknown_device"})
-                                .to_string()
-                                .into(),
-                        ))
-                        .await;
-                    return Ok(());
-                }
-            }
-        }
-        _ => {
-            let _ = ws
-                .send(Message::Text(
-                    json!({"t":"authErr","code":"expected_auth"}).to_string().into(),
-                ))
-                .await;
-            return Ok(());
-        }
+    let (id, reply) = state.authenticate(&first)?;
+    let Some(authed_peer_id) = id else {
+        ws.send(Message::Text(reply.to_string().into())).await?;
+        return Ok(());
     };
+    state
+        .watchers
+        .call_once(|| state.backend.start_watchers(state.events.clone()));
+    let (session, mut commands) = state.devices.connect(state.clone(), authed_peer_id.clone());
+    let mut changes = state.settings.subscribe();
+    let mut rx = state.events.subscribe();
+    ws.send(Message::Text(reply.to_string().into())).await?;
 
-    // Push initial hello + state + audio + pcMedia snapshots.
-    let hello = hello_msg(
-        &state.name,
-        state.backend.capabilities(),
-        &state.backend.actions(),
-        state.backend.share_targets(),
-        &local_ipv4_addrs(),
-        &wake_adapters(),
-    );
+    let wake = wake_adapters();
+    let mut settings = changes.borrow_and_update().clone();
+    let hello = settings.hello(&state.name, &local_ipv4_addrs(), &wake);
     ws.send(Message::Text(hello.to_string().into())).await?;
     ws.send(Message::Text(
         state_msg(state.backend.is_locked()).to_string().into(),
     ))
     .await?;
-    if let Some(audio) = state.backend.audio_state() {
-        ws.send(Message::Text(audio_msg(&audio).to_string().into())).await?;
+    if settings.enabled(Audio) {
+        if let Some(audio) = state.backend.audio_state() {
+            ws.send(Message::Text(audio_msg(&audio).to_string().into()))
+                .await?;
+        }
+        ws.send(Message::Text(
+            pc_media_msg(state.backend.media_state().as_ref())
+                .to_string()
+                .into(),
+        ))
+        .await?;
     }
-    ws.send(Message::Text(
-        pc_media_msg(state.backend.media_state().as_ref())
-            .to_string()
-            .into(),
-    ))
-    .await?;
 
-    let mut rx = state.events.subscribe();
     let mut ping_interval = tokio::time::interval(Duration::from_secs(60));
     ping_interval.tick().await;
 
@@ -343,10 +426,40 @@ async fn handle_client(
     let mut clip_history_sub = false;
     let mut incoming: Option<IncomingFile> = None;
     let mut pad = PadTracker::default();
-    let (lane_done_tx, mut lane_done_rx) = tokio::sync::mpsc::channel::<(i64, Result<(), CmdErr>)>(8);
+    let (mut lane_done_tx, mut lane_done_rx) = tokio::sync::mpsc::channel::<Completion>(8);
 
     loop {
         tokio::select! {
+            biased;
+            command = commands.recv() => {
+                let Some(command) = command else { break };
+                ws.send(Message::Text(command.to_string().into())).await?;
+                if command["t"] == "unpaired" { break; }
+            }
+            _ = changes.changed() => {
+                let old = std::mem::replace(&mut settings, changes.borrow_and_update().clone());
+                if !settings.enabled(Clipboard) { clip_history_sub = false; }
+                if !settings.enabled(Remote) { pad.reset(100.0, 60.0); }
+                if !settings.enabled(Sharing) {
+                    (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
+                    if let Some(file) = incoming.take() {
+                        ws.send(Message::Text(err_msg(file.upload.id, CmdErr::Disabled).to_string().into())).await?;
+                    }
+                }
+                let hello = settings.hello(&state.name, &local_ipv4_addrs(), &wake);
+                ws.send(Message::Text(hello.to_string().into())).await?;
+                if old.enabled(Audio) != settings.enabled(Audio) {
+                    let media = if settings.enabled(Audio) {
+                        if !quiet {
+                            if let Some(audio) = state.backend.audio_state() {
+                                ws.send(Message::Text(audio_msg(&audio).to_string().into())).await?;
+                            }
+                        }
+                        state.backend.media_state()
+                    } else { None };
+                    ws.send(Message::Text(pc_media_msg(media.as_ref()).to_string().into())).await?;
+                }
+            }
             Some((id, res)) = lane_done_rx.recv() => {
                 let reply = match res {
                     Ok(()) => ok_msg(id),
@@ -363,65 +476,60 @@ async fn handle_client(
                 let Ok(ev) = ev else { continue };
                 match ev {
                     HostEvent::LockChanged(locked) => {
+                        if locked {
+                            (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
+                            if let Some(file) = incoming.take() {
+                                ws.send(Message::Text(err_msg(file.upload.id, CmdErr::Locked).to_string().into())).await?;
+                            }
+                            state.screens.stop(None, true);
+                            state.changed();
+                        }
                         if !quiet {
                             let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
                         }
                     }
-                    HostEvent::AudioChanged(audio) => {
+                    HostEvent::AudioChanged(audio) if settings.enabled(Audio) => {
                         if !quiet {
                             let _ = ws.send(Message::Text(audio_msg(&audio).to_string().into())).await;
                         }
                     }
-                    HostEvent::MediaChanged(media) => {
+                    HostEvent::MediaChanged(media) if settings.enabled(Audio) => {
                         // PC media updates reach the lockscreen even while quiet.
                         let _ = ws.send(Message::Text(pc_media_msg(media.as_ref()).to_string().into())).await;
                     }
-                    HostEvent::ClipboardText(text) => {
+                    HostEvent::ClipboardText(text) if settings.enabled(Clipboard) && !state.backend.is_locked() => {
                         if !quiet {
                             let _ = ws.send(Message::Text(clip_text_msg(&text).to_string().into())).await;
                         }
                     }
-                    HostEvent::ClipboardHistoryChanged => {
-                        if clip_history_sub && !state.backend.is_locked() {
-                            let _ = ws.send(Message::Text(clip_history_changed_msg().to_string().into())).await;
-                        }
+                    HostEvent::ClipboardHistoryChanged if settings.enabled(Clipboard) && clip_history_sub && !state.backend.is_locked() => {
+                        let _ = ws.send(Message::Text(clip_history_changed_msg().to_string().into())).await;
                     }
-                    HostEvent::DismissPhoneNotif(key) => {
-                        let _ = ws
-                            .send(Message::Text(
-                                json!({"t":"notifAct","key":key,"a":"dismiss"}).to_string().into(),
-                            ))
-                            .await;
-                    }
+                    _ => {}
                 }
             }
             frame = ws.next() => {
                 let Some(frame) = frame else { break };
                 match frame? {
                     Message::Binary(bytes) => {
-                        if let Some(mut f) = incoming.take() {
-                            let next_len = f.received + bytes.len() as u64;
-                            if next_len > f.expected_size || f.file.write_all(&bytes).is_err() {
-                                let _ = fs::remove_file(&f.part_path);
-                                let _ = ws.send(Message::Text(err_msg(f.id, CmdErr::Write).to_string().into())).await;
-                            } else {
-                                f.received = next_len;
-                                if f.received == f.expected_size {
-                                    drop(f.file);
-                                    let res = state.backend.on_file_received(&f.purpose, &f.target, &f.name, &f.part_path);
-                                    let reply = match res {
-                                        Ok(()) => ok_msg(f.id),
-                                        Err(e) => {
-                                            let _ = fs::remove_file(&f.part_path);
-                                            err_msg(f.id, e)
-                                        }
-                                    };
-                                    let _ = ws.send(Message::Text(reply.to_string().into())).await;
-                                } else {
-                                    incoming = Some(f);
-                                }
+                        let Some(mut f) = incoming.take() else { continue };
+                        let id = f.upload.id;
+                        f.received += bytes.len() as u64;
+                        let reply = if state.backend.is_locked() {
+                            err_msg(id, CmdErr::Locked)
+                        } else if f.received > f.upload.expected_size || f.file.write_all(&bytes).is_err() {
+                            err_msg(id, CmdErr::Write)
+                        } else if f.received < f.upload.expected_size {
+                            incoming = Some(f);
+                            continue;
+                        } else {
+                            drop(f.file);
+                            match f.upload.finish(state.backend.as_ref()) {
+                                Ok(()) => ok_msg(id),
+                                Err(e) => err_msg(id, e),
                             }
-                        }
+                        };
+                        ws.send(Message::Text(reply.to_string().into())).await?;
                     }
                     Message::Text(txt) => {
                         let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
@@ -433,28 +541,31 @@ async fn handle_client(
                             "quiet" => {
                                 let was_quiet = quiet;
                                 quiet = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                                session.set_quiet(quiet);
                                 if was_quiet && !quiet {
                                     let _ = ws.send(Message::Text(state_msg(state.backend.is_locked()).to_string().into())).await;
+                                    if !settings.enabled(Audio) { continue; }
                                     if let Some(audio) = state.backend.audio_state() {
                                         let _ = ws.send(Message::Text(audio_msg(&audio).to_string().into())).await;
                                     }
                                 }
                             }
                             "unpair" => {
-                                let mut peers = state.peers.lock().await;
-                                peers.retain(|p| p.id != authed_peer_id);
-                                let _ = state.identity.save_peers(&peers);
+                                state.unpair(&authed_peer_id)?;
                                 break;
                             }
                             "file" => {
-                                if let Some(prev) = incoming.take() {
-                                    let _ = fs::remove_file(&prev.part_path);
-                                }
+                                incoming = None;
                                 let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
                                 let size = v.get("size").and_then(Value::as_u64).unwrap_or(0);
                                 let name = v.get("name").and_then(Value::as_str).unwrap_or("file");
                                 let purpose = v.get("purpose").and_then(Value::as_str).unwrap_or("share");
                                 let target = v.get("target").and_then(Value::as_str).unwrap_or("downloads");
+                                if !settings.enabled(Sharing) || !matches!(purpose, "share" | "wallpaper") {
+                                    let code = if settings.enabled(Sharing) { CmdErr::Unsupported } else { CmdErr::Disabled };
+                                    ws.send(Message::Text(err_msg(id, code).to_string().into())).await?;
+                                    continue;
+                                }
                                 let want_lane = v.get("lane").and_then(Value::as_bool).unwrap_or(false);
                                 if state.backend.is_locked() {
                                     let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
@@ -471,50 +582,24 @@ async fn handle_client(
                                 }
                                 let inc_dir = state.identity.state_dir.join("incoming");
                                 let _ = fs::create_dir_all(&inc_dir);
-                                let part_path = inc_dir.join(format!("{authed_peer_id}-{id}.part"));
+                                let upload = Upload {
+                                    id, name: name.to_string(), purpose: purpose.to_string(),
+                                    target: target.to_string(), expected_size: size,
+                                    part_path: inc_dir.join(format!("{}.part", random_hex(16))),
+                                };
                                 if want_lane {
-                                    let (token, rx) = state
-                                        .lanes
-                                        .arm_upload(
-                                            name.to_string(),
-                                            purpose.to_string(),
-                                            target.to_string(),
-                                            size,
-                                            part_path,
-                                        )
-                                        .await;
-                                    let tx_done = lane_done_tx.clone();
-                                    tokio::spawn(async move {
-                                        if let Ok(res) = rx.await {
-                                            let _ = tx_done.send((id, res)).await;
-                                        }
-                                    });
-                                    let _ = ws
-                                        .send(Message::Text(
-                                            json!({"t":"lane","id":id,"token":token}).to_string().into(),
-                                        ))
-                                        .await;
-                                    continue;
-                                }
-                                match File::create(&part_path) {
-                                    Ok(file) => {
-                                        incoming = Some(IncomingFile {
-                                            id,
-                                            name: name.to_string(),
-                                            purpose: purpose.to_string(),
-                                            target: target.to_string(),
-                                            expected_size: size,
-                                            received: 0,
-                                            part_path,
-                                            file,
-                                        });
-                                    }
-                                    Err(_) => {
-                                        let _ = ws.send(Message::Text(err_msg(id, CmdErr::Write).to_string().into())).await;
-                                    }
+                                    let reply = match state.lanes.arm_upload(upload, lane_done_tx.clone()) {
+                                        Some(token) => json!({"t":"lane","id":id,"token":token}),
+                                        None => err_msg(id, CmdErr::Write),
+                                    };
+                                    ws.send(Message::Text(reply.to_string().into())).await?;
+                                } else if let Ok(file) = File::create_new(&upload.part_path) {
+                                    incoming = Some(IncomingFile { file, upload, received: 0 });
+                                } else {
+                                    ws.send(Message::Text(err_msg(id, CmdErr::Write).to_string().into())).await?;
                                 }
                             }
-                            "sub" => {
+                            "sub" if settings.enabled(Clipboard) => {
                                 if v.get("what").and_then(Value::as_str) == Some("clipHistory") {
                                     clip_history_sub = v.get("on").and_then(Value::as_bool).unwrap_or(false);
                                 }
@@ -523,6 +608,9 @@ async fn handle_client(
                                 if v.get("what").and_then(Value::as_str) == Some("clipHistory") {
                                     clip_history_sub = false;
                                 }
+                            }
+                            "get" if !settings.enabled(Clipboard) && v["what"] == "clipHistory" => {
+                                ws.send(Message::Text(json!({"t":"clipHistory","err":"disabled"}).to_string().into())).await?;
                             }
                             "get" => {
                                 if v.get("what").and_then(Value::as_str) == Some("clipHistory") {
@@ -540,6 +628,10 @@ async fn handle_client(
                                 let id = v.get("id").and_then(Value::as_i64).unwrap_or(0);
                                 let action = v.get("a").and_then(Value::as_str).unwrap_or("");
                                 let arg = v.get("arg");
+                                if !settings.allows_command(action) {
+                                    ws.send(Message::Text(err_msg(id, CmdErr::Disabled).to_string().into())).await?;
+                                    continue;
+                                }
                                 if action == "clipPull" {
                                     if state.backend.is_locked() {
                                         let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
@@ -574,53 +666,9 @@ async fn handle_client(
                                     let _ = state.events.send(HostEvent::ClipboardHistoryChanged);
                                 }
                             }
-                            "notif" => {
-                                if let Some(n) = v.get("n").and_then(|o| serde_json::from_value::<PhoneNotification>(o.clone()).ok()) {
-                                    {
-                                        let mut list = state.notifications.lock().await;
-                                        list.retain(|x| x.key != n.key);
-                                        list.insert(0, n.clone());
-                                        list.truncate(60);
-                                    }
-                                    state.backend.on_phone_notification(n);
-                                }
-                            }
-                            "notifs" => {
-                                if let Some(arr) = v.get("list").and_then(Value::as_array) {
-                                    let parsed: Vec<PhoneNotification> = arr
-                                        .iter()
-                                        .filter_map(|item| serde_json::from_value(item.clone()).ok())
-                                        .collect();
-                                    *state.notifications.lock().await = parsed.clone();
-                                    for n in parsed {
-                                        state.backend.on_phone_notification(n);
-                                    }
-                                }
-                            }
-                            "notifGone" => {
-                                if let Some(key) = v.get("key").and_then(Value::as_str) {
-                                    state.notifications.lock().await.retain(|x| x.key != key);
-                                    state.backend.on_phone_notification_dismissed(key);
-                                }
-                            }
-                            "live" => {
-                                if let Some(p) = v.get("p") {
-                                    let id = p.get("id").and_then(Value::as_str).unwrap_or("");
-                                    {
-                                        let mut list = state.live_updates.lock().await;
-                                        list.retain(|x| x.get("id").and_then(Value::as_str) != Some(id));
-                                        list.insert(0, p.clone());
-                                    }
-                                    state.backend.on_live_update(p);
-                                }
-                            }
-                            "liveGone" => {
-                                if let Some(id) = v.get("id").and_then(Value::as_str) {
-                                    state.live_updates.lock().await.retain(|x| x.get("id").and_then(Value::as_str) != Some(id));
-                                    state.backend.on_live_gone(id);
-                                }
-                            }
-                            "pad" => {
+                            "notif" | "notifs" | "notifGone" | "live" | "liveGone"
+                            | "status" | "media" | "mediaGone" => session.update(&v),
+                            "pad" if settings.enabled(Remote) && !state.backend.is_locked() => {
                                 if let Some(a) = v.get("a").and_then(Value::as_str) {
                                     match a {
                                         "start" => {
@@ -650,7 +698,7 @@ async fn handle_client(
                                     pad.update(fingers, state.backend.as_ref());
                                 }
                             }
-                            "kbd" => {
+                            "kbd" if settings.enabled(Remote) && !state.backend.is_locked() => {
                                 if let Some(text) = v.get("text").and_then(Value::as_str) {
                                     state.backend.kbd_text(text);
                                 } else if let Some(key) = v.get("key").and_then(Value::as_str) {
@@ -667,60 +715,46 @@ async fn handle_client(
                                     state.backend.kbd_key(key, &mods);
                                 }
                             }
-                            "screen" => {
-                                match v.get("a").and_then(Value::as_str).unwrap_or("") {
-                                    "monitors" => {
-                                        let list: Vec<Value> = state
-                                            .backend
-                                            .monitors()
-                                            .into_iter()
-                                            .map(|m| json!({"name":m.name,"w":m.w,"h":m.h,"focused":m.focused}))
-                                            .collect();
-                                        let _ = ws
-                                            .send(Message::Text(
-                                                json!({"t":"screen","monitors":list}).to_string().into(),
-                                            ))
-                                            .await;
-                                    }
-                                    "start" => {
-                                        if state.backend.is_locked() {
-                                            let _ = ws.send(Message::Text(json!({"t":"screen","err":"locked"}).to_string().into())).await;
-                                            continue;
-                                        }
-                                        let mode = v.get("mode").and_then(Value::as_str).unwrap_or("mirror");
-                                        if mode != "mirror" {
-                                            let _ = ws.send(Message::Text(json!({"t":"screen","err":"disabled"}).to_string().into())).await;
-                                            continue;
-                                        }
-                                        let mon = state.backend.monitors().into_iter().next();
-                                        let w = mon.as_ref().map(|m| m.w).unwrap_or(1920);
-                                        let h = mon.as_ref().map(|m| m.h).unwrap_or(1080);
-                                        let fps = v.get("fps").and_then(Value::as_u64).unwrap_or(60) as u32;
-                                        let bitrate = v.get("bitrate").and_then(Value::as_u64).unwrap_or(12_000_000) as u32;
-                                        let (sid, token) = state.screens.arm_mirror(w, h, fps, bitrate).await;
-                                        let _ = ws
-                                            .send(Message::Text(
-                                                json!({
-                                                    "t": "screen",
-                                                    "state": "ready",
-                                                    "transport": "ws",
-                                                    "token": token,
-                                                    "sid": sid,
-                                                    "w": w,
-                                                    "h": h,
-                                                })
-                                                .to_string()
-                                                .into(),
-                                            ))
-                                            .await;
-                                    }
-                                    "stop" => {
-                                        state.screens.stop().await;
-                                    }
-                                    _ => {}
+                            "present" if settings.enabled(Remote) && !state.backend.is_locked() => {
+                                if v["a"] == "start" {
+                                    let aspect = state.backend.monitors().first()
+                                        .map(|m| m.w as f64 / m.h.max(1) as f64).unwrap_or(16.0 / 9.0);
+                                    let reply = json!({"t":"present","aspect":aspect});
+                                    ws.send(Message::Text(reply.to_string().into())).await?;
+                                } else if let Some(key) = v["key"].as_str() {
+                                    state.backend.kbd_key(key, &[]);
                                 }
                             }
-                            "wakeFor" => {
+                            "screen" => {
+                                let action = v["a"].as_str().unwrap_or("");
+                                let reply = if action == "stop" {
+                                    state.screens.stop(Some(session.number), false);
+                                    state.changed();
+                                    continue;
+                                } else if !settings.enabled(Mirror) {
+                                    json!({"t":"screen","err":"disabled"})
+                                } else if state.backend.is_locked() {
+                                    json!({"t":"screen","err":"locked"})
+                                } else if action == "monitors" {
+                                    let list: Vec<Value> = state.backend.monitors().into_iter()
+                                        .map(|m| json!({"name":m.name,"w":m.w,"h":m.h,"focused":m.focused}))
+                                        .collect();
+                                    json!({"t":"screen","monitors":list})
+                                } else if action == "start" && v["mode"] == "mirror" {
+                                    let Some(control) = session.commands() else { break };
+                                    if let Some(monitor) = state.backend.monitors().first() {
+                                        state.screens.start(session.number, monitor, &v, control)
+                                    } else {
+                                        json!({"t":"screen","err":"encoder"})
+                                    }
+                                } else if action == "start" {
+                                    json!({"t":"screen","err":"disabled"})
+                                } else {
+                                    continue;
+                                };
+                                ws.send(Message::Text(reply.to_string().into())).await?;
+                            }
+                            "wakeFor" if settings.enabled(Power) => {
                                 let id = v.get("id").and_then(Value::as_i64);
                                 let mut any_sent = false;
                                 if let Some(arr) = v.get("targets").and_then(Value::as_array) {
@@ -756,10 +790,6 @@ async fn handle_client(
         }
     }
 
-    if let Some(prev) = incoming {
-        let _ = fs::remove_file(&prev.part_path);
-    }
-
     Ok(())
 }
 
@@ -780,14 +810,26 @@ fn handle_cmd(
         },
         "volume" => {
             let obj = arg.and_then(Value::as_object).ok_or(CmdErr::BadArg)?;
-            let id = obj.get("id").and_then(Value::as_i64).ok_or(CmdErr::BadArg)? as i32;
-            let vol = obj.get("vol").and_then(Value::as_f64).ok_or(CmdErr::BadArg)? as f32;
+            let id = obj
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or(CmdErr::BadArg)? as i32;
+            let vol = obj
+                .get("vol")
+                .and_then(Value::as_f64)
+                .ok_or(CmdErr::BadArg)? as f32;
             backend.set_volume(id, vol.clamp(0.0, 1.0))
         }
         "mute" => {
             let obj = arg.and_then(Value::as_object).ok_or(CmdErr::BadArg)?;
-            let id = obj.get("id").and_then(Value::as_i64).ok_or(CmdErr::BadArg)? as i32;
-            let mute = obj.get("mute").and_then(Value::as_bool).ok_or(CmdErr::BadArg)?;
+            let id = obj
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or(CmdErr::BadArg)? as i32;
+            let mute = obj
+                .get("mute")
+                .and_then(Value::as_bool)
+                .ok_or(CmdErr::BadArg)?;
             backend.set_mute(id, mute)
         }
         "default" => {
@@ -810,13 +852,21 @@ fn handle_cmd(
         }
         "clipCopyPc" => {
             let cid = arg.and_then(Value::as_str).ok_or(CmdErr::BadArg)?;
-            let text = backend.clipboard_history_item(cid).ok_or(CmdErr::NotFound)?;
+            let text = backend
+                .clipboard_history_item(cid)
+                .ok_or(CmdErr::NotFound)?;
             backend.set_clipboard_text(&text)
         }
         "share" => {
             let obj = arg.and_then(Value::as_object).ok_or(CmdErr::BadArg)?;
-            let to = obj.get("to").and_then(Value::as_str).ok_or(CmdErr::BadArg)?;
-            let text = obj.get("text").and_then(Value::as_str).ok_or(CmdErr::BadArg)?;
+            let to = obj
+                .get("to")
+                .and_then(Value::as_str)
+                .ok_or(CmdErr::BadArg)?;
+            let text = obj
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or(CmdErr::BadArg)?;
             match to {
                 "browser" => backend.open_url(text),
                 _ => Err(CmdErr::Unsupported),
@@ -916,22 +966,14 @@ mod e2e_tests {
         let fp = identity.fingerprint.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (events_tx, _) = broadcast::channel(64);
-        let state = Arc::new(ServerState {
-            name: "Win11-Test".into(),
+        let state = ServerState::new(
+            "Win11-Test".into(),
             port,
             identity,
-            peers: Mutex::new(Vec::new()),
-            pairing: Mutex::new(None),
-            backend: Arc::new(StubBackend::new()),
-            events: events_tx,
-            lanes: Arc::new(LaneRegistry::new()),
-            screens: Arc::new(ScreenRegistry::new()),
-            notifications: Mutex::new(Vec::new()),
-            live_updates: Mutex::new(Vec::new()),
-        });
-
-        let pair_uri = state.open_pairing().await;
+            Arc::new(StubBackend::new()),
+        )
+        .unwrap();
+        let pair_uri = state.open_pairing();
         let secret = pair_uri
             .split("&s=")
             .nth(1)
@@ -994,7 +1036,9 @@ mod e2e_tests {
 
         // 3. Test Screen Mirror vs Extend gating.
         ws.send(Message::Text(
-            json!({"t":"screen","a":"start","mode":"extend"}).to_string().into(),
+            json!({"t":"screen","a":"start","mode":"extend"})
+                .to_string()
+                .into(),
         ))
         .await
         .unwrap();
@@ -1002,7 +1046,7 @@ mod e2e_tests {
         assert_eq!(ext_res["err"], "disabled");
 
         ws.send(Message::Text(
-            json!({"t":"screen","a":"start","mode":"mirror","fps":60,"bitrate":8000000})
+            json!({"t":"screen","a":"start","mode":"mirror","transport":"auto","fps":60,"bitrate":8,"res":0.5})
                 .to_string()
                 .into(),
         ))
@@ -1010,7 +1054,65 @@ mod e2e_tests {
         .unwrap();
         let mir_res = next_json(&mut ws).await;
         assert_eq!(mir_res["state"], "ready");
+        assert_eq!(mir_res["transport"], "wifi");
+        assert_eq!(mir_res["mode"], "mirror");
         assert!(!mir_res["token"].as_str().unwrap().is_empty());
+
+        // Follow the same side socket path as ScreenSocket.kt. The test backend
+        // only supplies a synthetic BGRA surface, even on a Windows runner.
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        let (mut video, _) =
+            tokio_tungstenite::client_async(format!("wss://127.0.0.1:{port}/iilink/1/screen"), tls)
+                .await
+                .unwrap();
+        video
+            .send(Message::Text(
+                json!({"t":"hello","token":mir_res["token"]})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            assert_eq!(next_json(&mut video).await["t"], "encoder");
+            let mut decoder = openh264::decoder::Decoder::new().unwrap();
+            for expected in [0u8, 2] {
+                let Message::Binary(data) = video.next().await.unwrap().unwrap() else {
+                    panic!("video frame")
+                };
+                assert_eq!(data[0], expected);
+                let decoded = decoder.decode(&data[9..]).unwrap();
+                if expected == 2 {
+                    use openh264::formats::YUVSource;
+                    assert_eq!(decoded.unwrap().dimensions(), (960, 540));
+                }
+            }
+        })
+        .await
+        .expect("mirror startup");
+        assert!(state.screens.active_owner().is_some());
+        state.set_feature(Mirror, false).unwrap();
+        assert!(state.screens.active_owner().is_none());
+        assert_eq!(next_json(&mut ws).await["state"], "stopped");
+        let updated = next_json(&mut ws).await;
+        assert!(!updated["caps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("screen")));
+        ws.send(Message::Text(
+            json!({"t":"screen","a":"start","mode":"mirror"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(next_json(&mut ws).await["err"], "disabled");
+        assert!(!Settings::load(&dir).unwrap().enabled(Mirror));
+        drop(video);
 
         // 4. Test Fast Lane IIL1 file upload.
         let payload = b"hello fast lane windows 11";
@@ -1053,16 +1155,18 @@ mod e2e_tests {
         .await
         .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        state.dismiss_phone_notification("k1").await;
+        assert!(state.devices.dismiss(&state, &dev_id, "k1"));
         let notif_act = next_json(&mut ws).await;
         assert_eq!(notif_act["t"], "notifAct");
         assert_eq!(notif_act["a"], "dismiss");
         assert_eq!(notif_act["key"], "k1");
 
         // 6. Test Lock + locked command rejection.
-        ws.send(Message::Text(json!({"t":"cmd","id":9,"a":"lock"}).to_string().into()))
-            .await
-            .unwrap();
+        ws.send(Message::Text(
+            json!({"t":"cmd","id":9,"a":"lock"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
         assert_eq!(next_json(&mut ws).await["t"], "ok");
         let st_locked = next_json(&mut ws).await;
         assert_eq!(st_locked["t"], "state");
@@ -1091,7 +1195,9 @@ mod e2e_tests {
                 .await
                 .unwrap();
         ws2.send(Message::Text(
-            json!({"t":"auth","id":dev_id,"token":token}).to_string().into(),
+            json!({"t":"auth","id":dev_id,"token":token})
+                .to_string()
+                .into(),
         ))
         .await
         .unwrap();

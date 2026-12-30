@@ -22,77 +22,55 @@ pub fn local_ipv4_addrs() -> Vec<String> {
         .collect()
 }
 
-/// Collects LAN broadcast addresses and MAC addresses for Wake-on-LAN (`hello.wake`).
+#[cfg(not(windows))]
 pub fn wake_adapters() -> Vec<WakeAdapter> {
-    let broadcast = first_lan_broadcast().unwrap_or_else(|| "255.255.255.255".to_string());
-    #[cfg(windows)]
-    {
-        collect_windows_macs(&broadcast)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = broadcast;
-        Vec::new()
-    }
+    Vec::new()
 }
 
-fn first_lan_broadcast() -> Option<String> {
-    for iface in if_addrs::get_if_addrs().unwrap_or_default() {
-        if iface.is_loopback() {
-            continue;
-        }
-        if let if_addrs::IfAddr::V4(v4) = iface.addr {
-            if !v4.ip.is_link_local() {
-                if let Some(bcast) = v4.broadcast {
-                    return Some(bcast.to_string());
-                }
-                let ip = u32::from(v4.ip);
-                let mask = u32::from(v4.netmask);
-                return Some(Ipv4Addr::from(ip | !mask).to_string());
-            }
-        }
-    }
-    None
-}
-
+/// Use the broadcast address of each adapter, without launching getmac.
 #[cfg(windows)]
-fn collect_windows_macs(broadcast: &str) -> Vec<WakeAdapter> {
-    let Ok(output) = std::process::Command::new("getmac")
-        .args(["/fo", "csv", "/nh", "/v"])
-        .output()
-    else {
-        return Vec::new();
+pub fn wake_adapters() -> Vec<WakeAdapter> {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetIfEntry, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, MIB_IFROW,
     };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let cols: Vec<&str> = line
-            .split("\",\"")
-            .map(|c| c.trim_matches('"').trim())
-            .collect();
-        if cols.len() < 3 {
+
+    let mut adapters = Vec::new();
+    for iface in if_addrs::get_if_addrs().unwrap_or_default() {
+        let Some(index) = iface.index else { continue };
+        let if_addrs::IfAddr::V4(v4) = iface.addr else {
+            continue;
+        };
+        if v4.ip.is_loopback() || v4.ip.is_link_local() || v4.ip.is_unspecified() {
             continue;
         }
-        let iface = cols[0];
-        let adapter_desc = cols[1].to_lowercase();
-        let raw_mac = cols[2].replace('-', ":").to_lowercase();
-        if raw_mac.len() != 17 || raw_mac == "00:00:00:00:00:00" {
+        let mut row = MIB_IFROW {
+            dwIndex: index,
+            ..Default::default()
+        };
+        if unsafe { GetIfEntry(&mut row) } != 0
+            || row.dwPhysAddrLen != 6
+            || !matches!(row.dwType, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211)
+            || row.bPhysAddr[..6] == [0; 6]
+        {
             continue;
         }
-        let wifi = iface.to_lowercase().contains("wi-fi")
-            || iface.to_lowercase().contains("wifi")
-            || adapter_desc.contains("wireless")
-            || adapter_desc.contains("wi-fi");
-        out.push(WakeAdapter {
-            iface: iface.to_string(),
-            mac: raw_mac,
+        let broadcast = v4
+            .broadcast
+            .unwrap_or_else(|| Ipv4Addr::from(u32::from(v4.ip) | !u32::from(v4.netmask)));
+        let mac = row.bPhysAddr[..6]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        adapters.push(WakeAdapter {
+            iface: iface.name,
+            mac,
             broadcast: broadcast.to_string(),
-            wifi,
+            wifi: row.dwType == IF_TYPE_IEEE80211,
         });
     }
-    // Wired adapters first, matching ii_link convention.
-    out.sort_by_key(|a| a.wifi);
-    out
+    adapters.sort_by_key(|a| a.wifi);
+    adapters
 }
 
 /// Runs the UDP discovery listener on `port`:
@@ -159,7 +137,11 @@ pub async fn send_wol(mac: &str, broadcast: Option<&str>) -> bool {
     for addr in addrs {
         if let Ok(ip) = addr.parse::<Ipv4Addr>() {
             for port in [9u16, 7u16] {
-                if sock.send_to(&pkt, SocketAddr::from((ip, port))).await.is_ok() {
+                if sock
+                    .send_to(&pkt, SocketAddr::from((ip, port)))
+                    .await
+                    .is_ok()
+                {
                     sent = true;
                 }
             }
@@ -186,8 +168,14 @@ mod tests {
 
     #[test]
     fn mac_parser_accepts_colon_and_dash() {
-        assert_eq!(parse_mac("aa:bb:cc:dd:ee:ff"), Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]));
-        assert_eq!(parse_mac("01-23-45-67-89-AB"), Some([0x01, 0x23, 0x45, 0x67, 0x89, 0xab]));
+        assert_eq!(
+            parse_mac("aa:bb:cc:dd:ee:ff"),
+            Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff])
+        );
+        assert_eq!(
+            parse_mac("01-23-45-67-89-AB"),
+            Some([0x01, 0x23, 0x45, 0x67, 0x89, 0xab])
+        );
         assert_eq!(parse_mac("invalid"), None);
     }
 }

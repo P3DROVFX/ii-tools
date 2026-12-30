@@ -627,6 +627,8 @@
     <string name="home_wallpaper">Papel de parede do PC</string>
     <string name="second_card_body">Estenda ou espelhe o PC aqui pelo USB, com o toque como tela touch dele.</string>
     <string name="second_body">Conecte o celular ao PC. Estender cria uma tela do tamanho do celular; Espelhar mostra a tela em foco do PC.</string>
+    <string name="second_windows_body">Espelhe a tela principal do Windows por Wi-Fi. Conecte os dois dispositivos à mesma rede.</string>
+    <string name="second_windows_hint">O Windows envia vídeo em H.264 até 1080p a 60 fps. Para usar o toque ou o teclado, ative Controle remoto no ii tools do PC.</string>
     <string name="second_usb_hint">Só por USB por enquanto: conecte um cabo e permita a depuração USB para este PC.</string>
     <string name="second_wifi_hint">USB tem a menor latência; Wi-Fi usa a rede local quando não há cabo conectado. Para USB, permita a depuração USB para este PC.</string>
     <string name="second_starting">Preparando a tela…</string>

@@ -9,12 +9,12 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 
 use crate::backend::PlatformBackend;
@@ -25,66 +25,78 @@ pub const MAX_LANE_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const TOKEN_TTL: Duration = Duration::from_secs(15);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
-pub struct LaneOffer {
+pub type Completion = (i64, Result<(), CmdErr>);
+
+pub struct Upload {
+    pub id: i64,
     pub name: String,
     pub purpose: String,
     pub target: String,
     pub expected_size: u64,
     pub part_path: PathBuf,
-    pub expires_at: Instant,
-    pub done: oneshot::Sender<Result<(), CmdErr>>,
 }
 
+impl Upload {
+    pub fn finish(&self, backend: &dyn PlatformBackend) -> Result<(), CmdErr> {
+        if backend.is_locked() {
+            return Err(CmdErr::Locked);
+        }
+        backend.on_file_received(&self.purpose, &self.target, &self.name, &self.part_path)
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        // On success the backend has already moved the file. On an early EOF,
+        // revocation or cancellation this removes the abandoned partial copy.
+        let _ = fs::remove_file(&self.part_path);
+    }
+}
+
+struct LaneOffer {
+    upload: Upload,
+    expires_at: Instant,
+    done: mpsc::Sender<Completion>,
+}
+
+impl LaneOffer {
+    fn valid(&self) -> bool {
+        !self.done.is_closed() && self.expires_at > Instant::now()
+    }
+}
+
+#[derive(Default)]
 pub struct LaneRegistry {
     offers: Mutex<HashMap<[u8; 32], LaneOffer>>,
 }
 
 impl LaneRegistry {
-    pub fn new() -> Self {
-        Self {
-            offers: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Registers a 15-second one-time upload offer and returns `(hex_token, completion_rx)`.
-    pub async fn arm_upload(
-        &self,
-        name: String,
-        purpose: String,
-        target: String,
-        expected_size: u64,
-        part_path: PathBuf,
-    ) -> (String, oneshot::Receiver<Result<(), CmdErr>>) {
-        let hex_token = random_hex(32);
-        let mut raw = [0u8; 32];
-        let _ = hex::decode_to_slice(&hex_token, &mut raw);
-        let (tx, rx) = oneshot::channel();
-        let now = Instant::now();
-        let mut guard = self.offers.lock().await;
-        guard.retain(|_, v| v.expires_at > now);
-        guard.insert(
-            raw,
-            LaneOffer {
-                name,
-                purpose,
-                target,
-                expected_size,
-                part_path,
-                expires_at: now + TOKEN_TTL,
-                done: tx,
-            },
-        );
-        (hex_token, rx)
-    }
-
-    async fn take(&self, token: &[u8; 32]) -> Option<LaneOffer> {
-        let now = Instant::now();
-        let mut guard = self.offers.lock().await;
-        let offer = guard.remove(token)?;
-        if offer.expires_at < now {
+    pub fn arm_upload(&self, upload: Upload, done: mpsc::Sender<Completion>) -> Option<String> {
+        let mut offers = self.offers.lock().unwrap();
+        offers.retain(|_, offer| offer.valid());
+        if offers.len() >= 32 {
             return None;
         }
-        Some(offer)
+        let token = random_hex(32);
+        let mut raw = [0u8; 32];
+        hex::decode_to_slice(&token, &mut raw).ok()?;
+        offers.insert(
+            raw,
+            LaneOffer {
+                upload,
+                expires_at: Instant::now() + TOKEN_TTL,
+                done,
+            },
+        );
+        Some(token)
+    }
+
+    fn take(&self, token: &[u8; 32]) -> Option<LaneOffer> {
+        self.offers
+            .lock()
+            .unwrap()
+            .remove(token)
+            .filter(LaneOffer::valid)
     }
 }
 
@@ -96,10 +108,15 @@ pub async fn handle_lane_connection(
     backend: Arc<dyn PlatformBackend>,
 ) {
     let mut prefix = [0u8; 4];
-    if stream.read_exact(&mut prefix).await.is_err() || &prefix != b"IIL1" {
+    if !matches!(
+        tokio::time::timeout(READ_IDLE_TIMEOUT, stream.read_exact(&mut prefix)).await,
+        Ok(Ok(_))
+    ) || &prefix != b"IIL1"
+    {
         return;
     }
-    let Ok(mut tls) = acceptor.accept(stream).await else {
+    let Ok(Ok(mut tls)) = tokio::time::timeout(READ_IDLE_TIMEOUT, acceptor.accept(stream)).await
+    else {
         return;
     };
     let mut token = [0u8; 32];
@@ -112,78 +129,81 @@ pub async fn handle_lane_connection(
         return;
     }
 
-    let Some(offer) = registry.take(&token).await else {
+    let Some(offer) = registry.take(&token) else {
         let _ = tls.write_all(&[1u8]).await;
         return;
     };
 
-    let result = receive_file_bytes(&mut tls, &offer, backend.as_ref()).await;
+    // The receiver belongs to the authenticated control session and is dropped
+    // on disconnect, lock, or when sharing is disabled from either Windows UI.
+    let result = tokio::select! {
+        biased;
+        _ = offer.done.closed() => Err(CmdErr::Disabled),
+        result = receive_file_bytes(&mut tls, &offer.upload, backend.as_ref()) => result,
+    };
     let status_byte = if result.is_ok() { 0u8 } else { 1u8 };
     let _ = tls.write_all(&[status_byte]).await;
     let _ = tls.shutdown().await;
-    let _ = offer.done.send(result);
+    let _ = offer.done.send((offer.upload.id, result)).await;
 }
 
 async fn receive_file_bytes(
     tls: &mut tokio_rustls::server::TlsStream<TcpStream>,
-    offer: &LaneOffer,
+    upload: &Upload,
     backend: &dyn PlatformBackend,
 ) -> Result<(), CmdErr> {
-    if let Some(parent) = offer.part_path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if backend.is_locked() {
+        return Err(CmdErr::Locked);
     }
-    let mut file = File::create(&offer.part_path).map_err(|_| CmdErr::Write)?;
-    let mut buf = vec![0u8; 1024 * 1024];
-    let mut received = 0u64;
-
-    while received < offer.expected_size {
-        let remaining = (offer.expected_size - received) as usize;
-        let to_read = remaining.min(buf.len());
-        let n = match tokio::time::timeout(READ_IDLE_TIMEOUT, tls.read(&mut buf[..to_read])).await {
-            Ok(Ok(0)) => {
-                let _ = fs::remove_file(&offer.part_path);
-                return Err(CmdErr::Write);
-            }
-            Ok(Ok(n)) => n,
-            _ => {
-                let _ = fs::remove_file(&offer.part_path);
-                return Err(CmdErr::Write);
-            }
+    let mut file = File::create_new(&upload.part_path).map_err(|_| CmdErr::Write)?;
+    let mut buf = vec![0u8; 128 * 1024];
+    let mut remaining = upload.expected_size;
+    while remaining > 0 {
+        let len = buf.len().min(remaining as usize);
+        let Ok(Ok(n)) = tokio::time::timeout(READ_IDLE_TIMEOUT, tls.read(&mut buf[..len])).await
+        else {
+            return Err(CmdErr::Write);
         };
-        if file.write_all(&buf[..n]).is_err() {
-            let _ = fs::remove_file(&offer.part_path);
+        if n == 0 {
             return Err(CmdErr::Write);
         }
-        received += n as u64;
+        if backend.is_locked() {
+            return Err(CmdErr::Locked);
+        }
+        file.write_all(&buf[..n]).map_err(|_| CmdErr::Write)?;
+        remaining -= n as u64;
     }
     drop(file);
-
-    let res = backend.on_file_received(&offer.purpose, &offer.target, &offer.name, &offer.part_path);
-    if res.is_err() {
-        let _ = fs::remove_file(&offer.part_path);
-    }
-    res
+    upload.finish(backend)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn arm_and_take_consumes_token_once() {
-        let reg = LaneRegistry::new();
-        let (hex_tok, _rx) = reg
-            .arm_upload(
-                "a.bin".into(),
-                "share".into(),
-                "downloads".into(),
-                1024,
-                PathBuf::from("/tmp/nonexistent.part"),
-            )
-            .await;
-        let mut raw = [0u8; 32];
-        hex::decode_to_slice(&hex_tok, &mut raw).unwrap();
-        assert!(reg.take(&raw).await.is_some());
-        assert!(reg.take(&raw).await.is_none());
+    #[test]
+    fn arm_and_take_consumes_token_once() {
+        let reg = LaneRegistry::default();
+        let (done, receiver) = mpsc::channel(1);
+        let arm = || {
+            let upload = Upload {
+                id: 1,
+                name: "a.bin".into(),
+                purpose: "share".into(),
+                target: "downloads".into(),
+                expected_size: 1024,
+                part_path: std::env::temp_dir().join(random_hex(16)),
+            };
+            let token = reg.arm_upload(upload, done.clone()).unwrap();
+            let mut raw = [0u8; 32];
+            hex::decode_to_slice(token, &mut raw).unwrap();
+            raw
+        };
+        let token = arm();
+        assert!(reg.take(&token).is_some());
+        assert!(reg.take(&token).is_none());
+        let revoked = arm();
+        drop(receiver);
+        assert!(reg.take(&revoked).is_none());
     }
 }

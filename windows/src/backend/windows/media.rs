@@ -1,51 +1,17 @@
 //! Phase 1: Windows Global System Media Transport Controls (GSMTC).
 
-use std::time::Duration;
-
-use tokio::sync::broadcast;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 
-use crate::protocol::{CmdErr, HostEvent, PcMediaState};
+use crate::protocol::{CmdErr, PcMediaState};
 
 pub struct MediaController;
 
 impl MediaController {
     pub fn new() -> Self {
         Self
-    }
-
-    /// Watches GSMTC changes and pushes `HostEvent::MediaChanged` when track or playback state changes.
-    pub fn start_watcher(&self, tx: broadcast::Sender<HostEvent>) {
-        std::thread::spawn(move || {
-            let ctrl = MediaController::new();
-            let mut last: Option<PcMediaState> = None;
-            loop {
-                std::thread::sleep(Duration::from_millis(1000));
-                if tx.receiver_count() == 0 {
-                    continue;
-                }
-                let current = ctrl.snapshot();
-                let changed = match (&last, &current) {
-                    (None, None) => false,
-                    (Some(a), Some(b)) => {
-                        a.id != b.id
-                            || a.title != b.title
-                            || a.artist != b.artist
-                            || a.playing != b.playing
-                            || a.length != b.length
-                            || (a.position - b.position).abs() > 2500
-                    }
-                    _ => true,
-                };
-                if changed {
-                    last = current.clone();
-                    let _ = tx.send(HostEvent::MediaChanged(current));
-                }
-            }
-        });
     }
 
     pub fn snapshot(&self) -> Option<PcMediaState> {
@@ -72,8 +38,16 @@ impl MediaController {
             .unwrap_or(1.0);
 
         // WinRT TimeSpan Duration is in 100-nanosecond ticks -> convert to ms.
-        let position = timeline.Position().ok().map(|d| d.Duration / 10_000).unwrap_or(0);
-        let length = timeline.EndTime().ok().map(|d| d.Duration / 10_000).unwrap_or(0);
+        let position = timeline
+            .Position()
+            .ok()
+            .map(|d| d.Duration / 10_000)
+            .unwrap_or(0);
+        let length = timeline
+            .EndTime()
+            .ok()
+            .map(|d| d.Duration / 10_000)
+            .unwrap_or(0);
 
         Some(PcMediaState {
             id: app_id.clone(),
@@ -102,8 +76,14 @@ impl MediaController {
         let session = mgr.GetCurrentSession().map_err(|_| CmdErr::NotFound)?;
 
         let ok = match op {
-            "play" => session.TryPlayAsync().and_then(|a| a.get()).unwrap_or(false),
-            "pause" => session.TryPauseAsync().and_then(|a| a.get()).unwrap_or(false),
+            "play" => session
+                .TryPlayAsync()
+                .and_then(|a| a.get())
+                .unwrap_or(false),
+            "pause" => session
+                .TryPauseAsync()
+                .and_then(|a| a.get())
+                .unwrap_or(false),
             "toggle" => session
                 .TryTogglePlayPauseAsync()
                 .and_then(|a| a.get())
@@ -125,6 +105,10 @@ impl MediaController {
             }
             _ => return Err(CmdErr::Unsupported),
         };
-        if ok { Ok(()) } else { Err(CmdErr::Unsupported) }
+        if ok {
+            Ok(())
+        } else {
+            Err(CmdErr::Unsupported)
+        }
     }
 }

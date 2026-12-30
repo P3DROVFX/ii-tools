@@ -1,16 +1,19 @@
-//! Phase 1: Windows 11 Clipboard & History (`AddClipboardFormatListener` + Win32 `CF_UNICODETEXT`).
-
+//! Read CF_UNICODETEXT only while clipboard sharing is enabled and a phone
+//! is connected. Keep previews separate from the text returned on selection.
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::sync::broadcast;
 use windows::core::w;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
     SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
     TranslateMessage, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WNDCLASSW,
@@ -19,40 +22,65 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::protocol::{ClipHistoryItem, CmdErr, HostEvent};
 
 const CF_UNICODETEXT: u32 = 13;
+const MAX_TEXT: usize = 1024 * 1024;
 
-struct ClipShared {
-    last_internal: Mutex<Option<String>>,
-    history: Mutex<Vec<ClipHistoryItem>>,
-    next_id: Mutex<u64>,
-    tx: OnceLock<broadcast::Sender<HostEvent>>,
+#[derive(Default)]
+struct History {
+    active: bool,
+    last_internal: Option<String>,
+    entries: Vec<(String, String)>,
+    next_id: u64,
 }
 
-static CLIP_SHARED: OnceLock<Arc<ClipShared>> = OnceLock::new();
-
-pub struct ClipboardController {
-    shared: Arc<ClipShared>,
+impl History {
+    fn record(&mut self, text: &str) {
+        if !self.active || text.is_empty() || self.entries.first().is_some_and(|(_, t)| t == text) {
+            return;
+        }
+        self.next_id += 1;
+        self.entries
+            .insert(0, (self.next_id.to_string(), text.to_owned()));
+        let mut bytes = 0;
+        let count = self
+            .entries
+            .iter()
+            .take(100)
+            .take_while(|(_, text)| {
+                bytes += text.len();
+                bytes <= 2 * MAX_TEXT
+            })
+            .count();
+        self.entries.truncate(count);
+    }
 }
+
+struct Watcher {
+    locked: Arc<AtomicBool>,
+    tx: broadcast::Sender<HostEvent>,
+}
+
+static WATCHER: OnceLock<Watcher> = OnceLock::new();
+static HISTORY: Mutex<History> = Mutex::new(History {
+    active: false,
+    last_internal: None,
+    entries: Vec::new(),
+    next_id: 0,
+});
+static OWNER: AtomicIsize = AtomicIsize::new(0);
+
+pub struct ClipboardController;
 
 impl ClipboardController {
     pub fn new() -> Self {
-        let shared = CLIP_SHARED
-            .get_or_init(|| {
-                Arc::new(ClipShared {
-                    last_internal: Mutex::new(None),
-                    history: Mutex::new(Vec::new()),
-                    next_id: Mutex::new(1),
-                    tx: OnceLock::new(),
-                })
-            })
-            .clone();
-        Self { shared }
+        Self
     }
 
-    pub fn start_watcher(&self, tx: broadcast::Sender<HostEvent>) {
-        if self.shared.tx.set(tx).is_err() {
+    pub fn start_watcher(&self, tx: broadcast::Sender<HostEvent>, locked: Arc<AtomicBool>) {
+        if WATCHER.set(Watcher { tx, locked }).is_err() {
             return;
         }
-        std::thread::spawn(|| unsafe {
+        let (ready, wait) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || unsafe {
             let hinstance = GetModuleHandleW(None).unwrap_or_default();
             let class_name = w!("iiToolsClipWatcher");
             let wc = WNDCLASSW {
@@ -78,78 +106,95 @@ impl ClipboardController {
             ) else {
                 return;
             };
+            OWNER.store(hwnd.0 as isize, Ordering::Release);
             let _ = AddClipboardFormatListener(hwnd);
+            let _ = ready.send(());
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         });
+        let _ = wait.recv();
+    }
+
+    pub fn set_active(&self, on: bool) {
+        let mut history = HISTORY.lock().unwrap();
+        history.active = on;
+        if !on {
+            history.entries.clear();
+            history.last_internal = None;
+        }
     }
 
     pub fn set_text(&self, text: &str) -> Result<(), CmdErr> {
-        *self.shared.last_internal.lock().unwrap() = Some(text.to_string());
-        write_clipboard_text(text)?;
-        self.record_history(text);
-        Ok(())
+        if text.len() > MAX_TEXT {
+            return Err(CmdErr::TooLarge);
+        }
+        let owner = HWND(OWNER.load(Ordering::Acquire) as _);
+        if owner.0.is_null() {
+            return Err(CmdErr::Write);
+        }
+        HISTORY.lock().unwrap().last_internal = Some(text.to_string());
+        let result = write_clipboard_text(owner, text);
+        let mut history = HISTORY.lock().unwrap();
+        if result.is_ok() {
+            history.record(text);
+        } else {
+            history.last_internal = None;
+        }
+        result
     }
 
     pub fn history(&self, offset: usize, limit: usize) -> (usize, Vec<ClipHistoryItem>) {
-        let list = self.shared.history.lock().unwrap();
-        let total = list.len();
-        let items = list.iter().skip(offset).take(limit).cloned().collect();
-        (total, items)
-    }
-
-    pub fn history_item(&self, id: &str) -> Option<String> {
-        self.shared
-            .history
-            .lock()
-            .unwrap()
+        let history = HISTORY.lock().unwrap();
+        let items = history
+            .entries
             .iter()
-            .find(|i| i.id == id)
-            .map(|i| i.text.clone())
-    }
-
-    fn record_history(&self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        let mut list = self.shared.history.lock().unwrap();
-        if list.first().map(|i| i.text.as_str()) == Some(text) {
-            return;
-        }
-        let mut seq = self.shared.next_id.lock().unwrap();
-        let id = seq.to_string();
-        *seq += 1;
-        list.insert(
-            0,
-            ClipHistoryItem {
-                id,
+            .skip(offset)
+            .take(limit)
+            .map(|(id, text)| ClipHistoryItem {
+                id: id.clone(),
                 text: text.chars().take(200).collect(),
                 image: false,
                 pinned: false,
-            },
-        );
-        list.truncate(100);
+            })
+            .collect();
+        (history.entries.len(), items)
+    }
+
+    pub fn history_item(&self, id: &str) -> Option<String> {
+        HISTORY
+            .lock()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, text)| text.clone())
     }
 }
 
-fn write_clipboard_text(text: &str) -> Result<(), CmdErr> {
+fn write_clipboard_text(owner: HWND, text: &str) -> Result<(), CmdErr> {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let byte_len = wide.len() * std::mem::size_of::<u16>();
     unsafe {
-        OpenClipboard(None).map_err(|_| CmdErr::Write)?;
+        // EmptyClipboard needs a non-null owner for subsequent SetClipboardData.
+        OpenClipboard(owner).map_err(|_| CmdErr::Write)?;
         let res = (|| -> Result<(), CmdErr> {
-            EmptyClipboard().map_err(|_| CmdErr::Write)?;
-            let hmem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, byte_len).map_err(|_| CmdErr::Write)?;
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len).map_err(|_| CmdErr::Write)?;
             let ptr = GlobalLock(hmem) as *mut u16;
             if ptr.is_null() {
+                let _ = GlobalFree(hmem);
                 return Err(CmdErr::Write);
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
             let _ = GlobalUnlock(hmem);
-            SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).map_err(|_| CmdErr::Write)?;
+            if EmptyClipboard().is_err()
+                || SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_err()
+            {
+                let _ = GlobalFree(hmem);
+                return Err(CmdErr::Write);
+            }
             Ok(())
         })();
         let _ = CloseClipboard();
@@ -157,27 +202,30 @@ fn write_clipboard_text(text: &str) -> Result<(), CmdErr> {
     }
 }
 
-fn read_clipboard_text() -> Option<String> {
+fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     unsafe {
-        OpenClipboard(None).ok()?;
+        OpenClipboard(hwnd).ok()?;
         let out = (|| -> Option<String> {
             let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
             let hmem = HGLOBAL(handle.0);
+            let units = GlobalSize(hmem) / std::mem::size_of::<u16>();
+            if units == 0 || units > MAX_TEXT + 1 {
+                return None;
+            }
             let ptr = GlobalLock(hmem) as *const u16;
             if ptr.is_null() {
                 return None;
             }
-            let mut len = 0usize;
-            while *ptr.add(len) != 0 {
-                len += 1;
-                if len > 1_000_000 {
-                    break;
-                }
-            }
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let text = String::from_utf16_lossy(slice);
+            let slice = std::slice::from_raw_parts(ptr, units);
+            let text = slice
+                .iter()
+                .position(|&c| c == 0)
+                .map(|n| String::from_utf16_lossy(&slice[..n]));
             let _ = GlobalUnlock(hmem);
-            Some(text)
+            // A manually copied pairing link must not be fanned out to existing peers.
+            text.filter(|t| {
+                t.len() <= MAX_TEXT && !t.is_empty() && !t.starts_with("iilink://pair?")
+            })
         })();
         let _ = CloseClipboard();
         out
@@ -191,39 +239,15 @@ unsafe extern "system" fn clip_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if msg == WM_CLIPBOARDUPDATE {
-        if let Some(shared) = CLIP_SHARED.get() {
-            if let Some(text) = read_clipboard_text() {
-                // Suppress echo if we just wrote this exact text from the phone.
-                let is_echo = {
-                    let mut last = shared.last_internal.lock().unwrap();
-                    if last.as_deref() == Some(text.as_str()) {
-                        *last = None;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !is_echo && !text.is_empty() {
-                    let mut list = shared.history.lock().unwrap();
-                    if list.first().map(|i| i.text.as_str()) != Some(text.as_str()) {
-                        let mut seq = shared.next_id.lock().unwrap();
-                        let id = seq.to_string();
-                        *seq += 1;
-                        list.insert(
-                            0,
-                            ClipHistoryItem {
-                                id,
-                                text: text.chars().take(200).collect(),
-                                image: false,
-                                pinned: false,
-                            },
-                        );
-                        list.truncate(100);
-                    }
-                    drop(list);
-                    if let Some(tx) = shared.tx.get() {
-                        let _ = tx.send(HostEvent::ClipboardText(text));
-                        let _ = tx.send(HostEvent::ClipboardHistoryChanged);
+        if let Some(watcher) = WATCHER.get() {
+            if HISTORY.lock().unwrap().active && !watcher.locked.load(Ordering::Relaxed) {
+                if let Some(text) = read_clipboard_text(hwnd) {
+                    let mut history = HISTORY.lock().unwrap();
+                    if history.active && history.last_internal.take().as_deref() != Some(&text) {
+                        history.record(&text);
+                        drop(history);
+                        let _ = watcher.tx.send(HostEvent::ClipboardText(text));
+                        let _ = watcher.tx.send(HostEvent::ClipboardHistoryChanged);
                     }
                 }
             }

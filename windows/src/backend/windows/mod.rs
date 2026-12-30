@@ -11,17 +11,104 @@ pub mod screen;
 pub mod share;
 pub mod system;
 
+use ::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use std::path::Path;
+use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
+
+use crate::settings::{Feature, Settings};
 
 use tokio::sync::broadcast;
 
 use crate::backend::PlatformBackend;
 use crate::protocol::{
-    AudioState, ClipHistoryItem, CmdErr, HostEvent, PcMediaState, PhoneNotification, ShellAction,
+    AudioState, ClipHistoryItem, CmdErr, HostEvent, PcMediaState, PhoneNotification,
 };
-use crate::screen::MonitorInfo;
+use crate::screen::{FrameSource, MonitorInfo};
+
+// COM and WinRT are initialized once per thread and only after authentication.
+struct Runtime(bool);
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
+fn ensure_runtime() {
+    thread_local! {
+        static RUNTIME: Runtime = Runtime(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
+    }
+    RUNTIME.with(|_| {});
+}
+
+#[derive(Default)]
+struct Interest {
+    volume: bool,
+    player: bool,
+}
+
+// Keep blocking WASAPI and GSMTC calls off the link thread. Sleep indefinitely
+// without a listener, and skip the mixer when every phone is in quiet mode.
+fn watch_audio(
+    audio: audio::AudioController,
+    tx: broadcast::Sender<HostEvent>,
+    control: mpsc::Receiver<Interest>,
+) {
+    let media = media::MediaController::new();
+    let mut interest = Interest::default();
+    let mut last_volume = None;
+    let mut last_media: Option<PcMediaState> = None;
+    loop {
+        if !interest.player {
+            last_volume = None;
+            last_media = None;
+            let Ok(next) = control.recv() else { break };
+            interest = next;
+            continue;
+        }
+        match control.recv_timeout(Duration::from_secs(1)) {
+            Ok(next) => {
+                interest = next;
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        ensure_runtime();
+        if interest.volume {
+            let volume = audio.snapshot();
+            if volume != last_volume {
+                if let Some(st) = &volume {
+                    let _ = tx.send(HostEvent::AudioChanged(st.clone()));
+                }
+                last_volume = volume;
+            }
+        }
+        let player = media.snapshot();
+        let changed = match (&last_media, &player) {
+            (None, None) => false,
+            (Some(a), Some(b)) => {
+                a.id != b.id
+                    || a.title != b.title
+                    || a.artist != b.artist
+                    || a.playing != b.playing
+                    || a.length != b.length
+                    || a.position.abs_diff(b.position) > 2500
+            }
+            _ => true,
+        };
+        if changed {
+            let _ = tx.send(HostEvent::MediaChanged(player.clone()));
+            last_media = player;
+        }
+    }
+}
 
 pub struct WindowsBackend {
+    interest: OnceLock<mpsc::Sender<Interest>>,
     system: system::SystemController,
     audio: audio::AudioController,
     media: media::MediaController,
@@ -35,6 +122,7 @@ pub struct WindowsBackend {
 impl WindowsBackend {
     pub fn new() -> Self {
         Self {
+            interest: OnceLock::new(),
             system: system::SystemController::new(),
             audio: audio::AudioController::new(),
             media: media::MediaController::new(),
@@ -48,47 +136,27 @@ impl WindowsBackend {
 }
 
 impl PlatformBackend for WindowsBackend {
-    fn capabilities(&self) -> &'static [&'static str] {
-        &[
-            "remote",
-            "audio",
-            "pcMedia",
-            "clip",
-            "clipHistory",
-            "notifs",
-            "share",
-            "fileLane",
-            "touchpad",
-            "present",
-            "screen",
-            "screenMirror",
-            "screenWifi",
-            "wallpaper",
-            "power",
-            "quiet",
-            "wakeRelay",
-            "wakeAck",
-        ]
-    }
-
-    fn actions(&self) -> Vec<ShellAction> {
-        vec![ShellAction {
-            id: "lock".into(),
-            name: "Lock".into(),
-            icon: "lock".into(),
-            toggle: true,
-        }]
-    }
-
-    fn share_targets(&self) -> &'static [&'static str] {
-        &["browser", "downloads", "clip"]
-    }
-
     fn start_watchers(&self, tx: broadcast::Sender<HostEvent>) {
+        ensure_runtime();
         self.system.start_watcher(tx.clone());
-        self.clipboard.start_watcher(tx.clone());
-        self.audio.start_watcher(tx.clone());
-        self.media.start_watcher(tx);
+        self.clipboard
+            .start_watcher(tx.clone(), self.system.lock_flag());
+        let (control, rx) = mpsc::channel();
+        let _ = self.interest.set(control);
+        let audio = self.audio.clone();
+        std::thread::spawn(move || watch_audio(audio, tx, rx));
+    }
+
+    fn set_watchers(&self, settings: &Settings, connected: bool, foreground: bool) {
+        self.clipboard
+            .set_active(connected && settings.enabled(Feature::Clipboard));
+        if let Some(control) = self.interest.get() {
+            let player = connected && settings.enabled(Feature::Audio);
+            let _ = control.send(Interest {
+                player,
+                volume: player && foreground,
+            });
+        }
     }
 
     fn is_locked(&self) -> bool {
@@ -161,8 +229,8 @@ impl PlatformBackend for WindowsBackend {
         }
     }
 
-    fn on_phone_notification(&self, notif: PhoneNotification) {
-        self.notifications.show(notif);
+    fn on_phone_notification(&self, tag: String, notif: &PhoneNotification) {
+        self.notifications.show(tag, notif);
     }
 
     fn on_phone_notification_dismissed(&self, key: &str) {
@@ -191,6 +259,10 @@ impl PlatformBackend for WindowsBackend {
 
     fn monitors(&self) -> Vec<MonitorInfo> {
         self.screen.monitors()
+    }
+
+    fn frame_source(&self, width: usize, height: usize) -> Result<Box<dyn FrameSource>, String> {
+        screen::Desktop::new(width, height).map(|source| Box::new(source) as Box<dyn FrameSource>)
     }
 
     fn screen_touch(&self, x_norm: f32, y_norm: f32, down: bool) {

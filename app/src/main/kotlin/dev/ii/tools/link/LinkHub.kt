@@ -708,7 +708,7 @@ object LinkHub {
     fun supportsPcMix(): Boolean = sel?.has("pcMix") == true
     fun supportsClipHistory(): Boolean = sel?.has("clipHistory") == true
 
-    /** What the phone tells about itself: every connected PC gets it. */
+    /** Phone state fans out to PCs, excluding Windows integrations disabled in the tray. */
     private val TO_ALL = setOf(
         "notif", "notifGone", "notifs", "notifApps", "live", "liveGone", "media", "mediaGone",
         "dnd", "status", "phoneUsage", "call", "caps",
@@ -736,11 +736,26 @@ object LinkHub {
     /** The name of the PC that last spoke on [topic], for a notification about it. */
     fun askerName(topic: String): String = asker(topic)?.pc?.value?.name?.ifEmpty { null } ?: "PC"
 
+    private fun PcLink.acceptsBroadcast(topic: String): Boolean {
+        if ((shell.value?.os ?: pc.value?.os) != HostOs.WINDOWS) return true
+        val cap = when (topic) {
+            "notif", "notifGone", "notifs" -> "notifs"
+            "notifApps" -> "notifFilter"
+            "live", "liveGone" -> "live"
+            "media", "mediaGone" -> "media"
+            "status" -> "phoneData"
+            "call" -> "calls"
+            "caps" -> return true
+            else -> topic
+        }
+        return has(cap)
+    }
+
     fun sendJson(m: JSONObject) {
         val t = m.optString("t")
         val text = m.toString()
         when (t) {
-            in TO_ALL -> online().forEach { it.socket?.send(text) }
+            in TO_ALL -> online().forEach { if (it.acceptsBroadcast(t)) it.socket?.send(text) }
             in TO_ASKER -> asker(t)?.socket?.send(text)
             else -> sel?.socket?.send(text)
         }

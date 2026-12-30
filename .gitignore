@@ -14,3 +14,6 @@ app/libs/*.aar
 
 .cxx/
 windows/target/
+
+windows/ui/bin/
+windows/ui/obj/

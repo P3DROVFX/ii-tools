@@ -5,6 +5,7 @@ import android.hardware.display.DisplayManager
 import android.view.Display
 import android.view.WindowManager
 import dev.ii.tools.diag.AppLog
+import dev.ii.tools.link.HostOs
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.link.LinkStatus
 import dev.ii.tools.link.MirrorRadio
@@ -16,7 +17,7 @@ import org.json.JSONObject
 /**
  * How the PC sends the screen. [res] scales the phone's own pixels for the extended
  * output, [scale] is that output's in Hyprland, [side] where it goes beside the focused
- * screen; [fps] and [bitrate] (Mbps) are the stream's. Mirror uses only the bitrate.
+ * screen. Windows mirror uses [res], [fps] and [bitrate] (Mbps).
  * [transport] is "auto", "usb", or "wifi"; [adaptive] lowers bitrate when Wi-Fi stalls.
  */
 data class ScreenPrefs(
@@ -393,8 +394,13 @@ object SecondScreen {
             wm.defaultDisplay.getRealMetrics(dm)
             android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels)
         }
-        val p = prefs(ctx).value ?: ScreenPrefs()
-        val hasWifi = LinkHub.shell.value?.caps?.contains("screenWifi") == true
+        val shell = LinkHub.shell.value
+        val saved = prefs(ctx).value ?: ScreenPrefs()
+        // A USB or HEVC choice from an ii shell must survive a visit to a Windows PC.
+        val p = if (shell?.os == HostOs.WINDOWS) {
+            saved.copy(transport = "wifi", codec = "h264", fps = saved.fps.coerceAtMost(60), mirror = "")
+        } else saved
+        val hasWifi = shell?.caps?.contains("screenWifi") == true
         val transport = forceTransport ?: if (hasWifi) p.transport else "usb"
         lastRequestedTransport = transport
         AppLog.i("SecondScreen", "start mode=$mode transport=$transport")

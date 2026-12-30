@@ -4,7 +4,6 @@ use windows::core::HSTRING;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
-use crate::identity::sha256_hex;
 use crate::protocol::PhoneNotification;
 
 const APP_ID: &str = "dev.ii.tools.windows";
@@ -17,7 +16,7 @@ impl NotificationController {
         Self
     }
 
-    pub fn show(&self, notif: PhoneNotification) {
+    pub fn show(&self, tag: String, notif: &PhoneNotification) {
         let app = xml_escape(&notif.app);
         let title = xml_escape(&notif.title);
         let text = xml_escape(&notif.text);
@@ -32,7 +31,6 @@ impl NotificationController {
         let Ok(toast) = ToastNotification::CreateToastNotification(&doc) else {
             return;
         };
-        let tag = toast_tag(&notif.key);
         let _ = toast.SetTag(&HSTRING::from(tag));
         let _ = toast.SetGroup(&HSTRING::from(GROUP));
 
@@ -43,8 +41,7 @@ impl NotificationController {
         }
     }
 
-    pub fn dismiss(&self, key: &str) {
-        let tag = toast_tag(key);
+    pub fn dismiss(&self, tag: &str) {
         if let Ok(history) = ToastNotificationManager::History() {
             let _ = history.RemoveGroupedTagWithId(
                 &HSTRING::from(tag),
@@ -53,11 +50,6 @@ impl NotificationController {
             );
         }
     }
-}
-
-/// Windows Toast tags are limited to 16 characters; hash the Android notification key.
-fn toast_tag(key: &str) -> String {
-    sha256_hex(key)[..16].to_string()
 }
 
 fn xml_escape(input: &str) -> String {
