@@ -78,6 +78,9 @@ fun PresenterScreen(onBack: () -> Unit) {
     val online = status is LinkStatus.Online && shell != null
     val supported = shell?.caps?.contains("present") == true
     val ready = online && supported && problem == null
+    // Without a laser the slide keys take its place, and the pad only says what is wrong.
+    val laser = shell?.hasLaser != false
+    val showPad = laser || !ready
 
     DisposableEffect(Unit) {
         LinkHub.hold("present")
@@ -89,7 +92,7 @@ fun PresenterScreen(onBack: () -> Unit) {
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
             bars?.show(WindowInsetsCompat.Type.systemBars())
-            Presenter.laser(null, null)
+            if (laser) Presenter.laser(null, null)
             Presenter.stop()
             LinkHub.release("present")
             view.keepScreenOn = false
@@ -150,7 +153,7 @@ fun PresenterScreen(onBack: () -> Unit) {
         }
 
         // ── The laser pad: the focused screen, shaped like it ───────────────
-        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+        if (showPad) Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
             var spot by remember { mutableStateOf<Offset?>(null) }
             Box(
                 Modifier
@@ -211,7 +214,7 @@ fun PresenterScreen(onBack: () -> Unit) {
         }
 
         // ── The show and the slides, under the right thumb ─────────────────
-        Column(Modifier.width(232.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column((if (showPad) Modifier.width(232.dp) else Modifier.weight(1f)).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallKey(R.drawable.rounded_slideshow, stringResource(R.string.present_start), ready) { press("F5") }
                 SmallKey(R.drawable.rounded_visibility_off, stringResource(R.string.present_black), ready) { press("b") }

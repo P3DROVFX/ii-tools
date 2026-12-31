@@ -136,6 +136,15 @@ data class ShellInfo(
     val canScreenExtend: Boolean
         get() = "screen" in caps && ("screenExtend" in caps || "screenMirror" !in caps)
 
+    /** Windows gives apps no way to choose its default speaker or microphone. */
+    val canPickAudio: Boolean get() = os != HostOs.WINDOWS
+
+    /** The dot is drawn by the ii shell. */
+    val hasLaser: Boolean get() = os != HostOs.WINDOWS
+
+    /** Windows takes no input from an app on its lock screen. */
+    val padWhileLocked: Boolean get() = os != HostOs.WINDOWS
+
     /** Whether [target] is accepted by this host for `share`. */
     fun supportsShareTarget(target: String): Boolean = shareTargets == null || target in shareTargets
 }
