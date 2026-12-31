@@ -5,7 +5,9 @@ use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+use windows::Win32::Storage::FileSystem::MoveFileW;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     FOLDERID_Downloads, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DEFAULT,
@@ -48,13 +50,7 @@ impl ShareController {
         let safe_name = safe_file_name(name);
         let downloads = downloads_dir();
         fs::create_dir_all(&downloads).map_err(|_| CmdErr::Write)?;
-        let dest = unique_path(&downloads, &safe_name);
-        fs::rename(part_path, &dest)
-            .or_else(|_| {
-                fs::copy(part_path, &dest)?;
-                fs::remove_file(part_path)
-            })
-            .map_err(|_| CmdErr::Write)?;
+        move_unique(part_path, &downloads, &safe_name)?;
         Ok(())
     }
 
@@ -62,13 +58,7 @@ impl ShareController {
         let safe_name = safe_file_name(name);
         let wall_dir = wallpapers_dir();
         fs::create_dir_all(&wall_dir).map_err(|_| CmdErr::Write)?;
-        let dest = unique_path(&wall_dir, &format!("phone-{safe_name}"));
-        fs::rename(part_path, &dest)
-            .or_else(|_| {
-                fs::copy(part_path, &dest)?;
-                fs::remove_file(part_path)
-            })
-            .map_err(|_| CmdErr::Write)?;
+        let dest = move_unique(part_path, &wall_dir, &format!("phone-{safe_name}"))?;
 
         let wide: Vec<u16> = dest.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe {
@@ -111,7 +101,7 @@ fn safe_file_name(name: &str) -> String {
             c => c,
         })
         .collect();
-    // A name has room for 255 units, and `unique_path` may add a number.
+    // A name has room for 255 units, and `move_unique` may add a number.
     while name.encode_utf16().count() > 240 {
         let dot = name.rfind('.').filter(|&dot| name.len() - dot <= 20);
         let end = dot.unwrap_or(name.len());
@@ -144,11 +134,11 @@ fn wallpapers_dir() -> PathBuf {
     }
 }
 
-fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
-    let candidate = dir.join(file_name);
-    if !candidate.exists() {
-        return candidate;
-    }
+// MoveFileW refuses an existing destination, including when two phones finish
+// at the same time. A separate existence check would race the other transfer.
+fn move_unique(part: &Path, dir: &Path, file_name: &str) -> Result<PathBuf, CmdErr> {
+    let source = HSTRING::from(part);
+    let dest_dir = fs::canonicalize(dir).map_err(|_| CmdErr::Write)?;
     let stem = Path::new(file_name)
         .file_stem()
         .and_then(OsStr::to_str)
@@ -157,17 +147,27 @@ fn unique_path(dir: &Path, file_name: &str) -> PathBuf {
         .extension()
         .and_then(OsStr::to_str)
         .unwrap_or("");
-    for n in 1..10_000 {
-        let next = if ext.is_empty() {
-            dir.join(format!("{stem} ({n})"))
+    for n in 0..10_000 {
+        let name = if n == 0 {
+            file_name.to_owned()
+        } else if ext.is_empty() {
+            format!("{stem} ({n})")
         } else {
-            dir.join(format!("{stem} ({n}).{ext}"))
+            format!("{stem} ({n}).{ext}")
         };
-        if !next.exists() {
-            return next;
+        let dest = HSTRING::from(dest_dir.join(&name).as_path());
+        match unsafe { MoveFileW(&source, &dest) } {
+            Ok(()) => return Ok(dir.join(name)),
+            Err(e)
+                if e.code() == ERROR_ALREADY_EXISTS.to_hresult()
+                    || e.code() == ERROR_FILE_EXISTS.to_hresult() =>
+            {
+                continue
+            }
+            Err(_) => return Err(CmdErr::Write),
         }
     }
-    dir.join(file_name)
+    Err(CmdErr::Write)
 }
 
 #[cfg(test)]
@@ -201,8 +201,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ii-share-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let name = safe_file_name("a:b*.txt");
-        fs::write(unique_path(&dir, &name), "1").unwrap();
-        fs::write(unique_path(&dir, &name), "2").unwrap();
+        let part = dir.join("upload.part");
+        for contents in ["1", "2"] {
+            fs::write(&part, contents).unwrap();
+            move_unique(&part, &dir, &name).unwrap();
+        }
         assert_eq!(fs::read_to_string(dir.join("a_b_.txt")).unwrap(), "1");
         assert_eq!(fs::read_to_string(dir.join("a_b_ (1).txt")).unwrap(), "2");
         fs::remove_dir_all(dir).unwrap();
