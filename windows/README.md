@@ -51,6 +51,10 @@ Antes de atualizar, saia pelo menu da bandeja.
 | Espelhamento de tela | Transmitir a tela principal para o Android. |
 | Controles de energia | Desligar, reiniciar e usar Wake-on-LAN quando disponível. |
 
+Duas vezes por dia, o app pergunta ao GitHub se há versão nova para Windows. Quando
+há, mostra uma notificação e um aviso na janela, que abrem a página de download. Nada
+é baixado ou instalado sozinho. Para desligar a consulta, use **Configurações**.
+
 As permissões valem para todos os celulares deste PC. Os dados de pareamento e
 as preferências ficam em `%LOCALAPPDATA%\ii-tools`. A pasta inclui a chave privada
 do link, não a compartilhe. A desinstalação preserva o pareamento. Sem celular

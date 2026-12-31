@@ -70,6 +70,11 @@ namespace IiTools
         public static string Startup => T("Start with Windows", "Iniciar com o Windows");
         public static string StartupDetail => T("Run in the notification area when you sign in. Closing the window keeps ii tools connected.",
             "Inicie na bandeja ao entrar no Windows. Fechar a janela mantém o ii tools conectado.");
+        public static string CheckUpdates => T("Tell me about new versions", "Avisar sobre novas versões");
+        public static string CheckUpdatesDetail => T("Ask GitHub twice a day. Nothing is downloaded by itself.",
+            "Consulta o GitHub duas vezes por dia. Nada é baixado sozinho.");
+        public static string UpdateReady => T("ii tools {0} is available.", "O ii tools {0} está disponível.");
+        public static string OpenUpdate => T("Open download page", "Abrir página de download");
         public static string About => T("About this PC", "Sobre este PC");
         public static string Fingerprint => T("Certificate fingerprint (SHA-256)", "Impressão digital do certificado (SHA-256)");
         public static string Copy => T("Copy", "Copiar");
