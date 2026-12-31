@@ -14,7 +14,7 @@ pub mod system;
 use ::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use std::path::Path;
 use std::sync::{mpsc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::settings::{Feature, Settings};
 
@@ -61,6 +61,7 @@ fn watch_audio(
     let mut interest = Interest::default();
     let mut last_volume = None;
     let mut last_media: Option<PcMediaState> = None;
+    let mut sent_at = Instant::now();
     loop {
         if !interest.player {
             last_volume = None;
@@ -96,14 +97,28 @@ fn watch_audio(
                     || a.artist != b.artist
                     || a.playing != b.playing
                     || a.length != b.length
-                    || a.position.abs_diff(b.position) > 2500
+                    || expected(a, sent_at.elapsed()).abs_diff(b.position) > 2500
             }
             _ => true,
         };
         if changed {
             let _ = tx.send(HostEvent::MediaChanged(player.clone()));
             last_media = player;
+            sent_at = Instant::now();
         }
+    }
+}
+
+/// Where the phone shows the track, `since` it was sent: only a jump is news.
+fn expected(sent: &PcMediaState, since: Duration) -> i64 {
+    if !sent.playing {
+        return sent.position;
+    }
+    let position = sent.position + (since.as_millis() as f64 * sent.rate) as i64;
+    if sent.length > 0 {
+        position.min(sent.length)
+    } else {
+        position
     }
 }
 
