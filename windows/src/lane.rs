@@ -63,11 +63,26 @@ struct LaneOffer {
     upload: Upload,
     expires_at: Instant,
     done: mpsc::Sender<Completion>,
+    started: Arc<AtomicBool>,
 }
 
 impl LaneOffer {
     fn valid(&self) -> bool {
         !self.done.is_closed() && self.expires_at > Instant::now()
+    }
+}
+
+/// A file on a lane whose outcome the phone still waits for.
+pub struct Awaited {
+    pub id: i64,
+    expires_at: Instant,
+    started: Arc<AtomicBool>,
+}
+
+impl Awaited {
+    /// False once the token ran out unused: the phone found no way to the lane and gave up on it.
+    pub fn open(&self) -> bool {
+        self.started.load(Ordering::Acquire) || self.expires_at > Instant::now()
     }
 }
 
@@ -77,7 +92,11 @@ pub struct LaneRegistry {
 }
 
 impl LaneRegistry {
-    pub fn arm_upload(&self, upload: Upload, done: mpsc::Sender<Completion>) -> Option<String> {
+    pub fn arm_upload(
+        &self,
+        upload: Upload,
+        done: mpsc::Sender<Completion>,
+    ) -> Option<(String, Awaited)> {
         let mut offers = self.offers.lock().unwrap();
         offers.retain(|_, offer| offer.valid());
         if offers.len() >= 32 {
@@ -86,15 +105,21 @@ impl LaneRegistry {
         let token = random_hex(32);
         let mut raw = [0u8; 32];
         hex::decode_to_slice(&token, &mut raw).ok()?;
+        let awaited = Awaited {
+            id: upload.id,
+            expires_at: Instant::now() + TOKEN_TTL,
+            started: Arc::default(),
+        };
         offers.insert(
             raw,
             LaneOffer {
                 upload,
-                expires_at: Instant::now() + TOKEN_TTL,
+                expires_at: awaited.expires_at,
                 done,
+                started: awaited.started.clone(),
             },
         );
-        Some(token)
+        Some((token, awaited))
     }
 
     fn take(&self, token: &[u8; 32]) -> Option<LaneOffer> {
@@ -103,6 +128,7 @@ impl LaneRegistry {
             .unwrap()
             .remove(token)
             .filter(LaneOffer::valid)
+            .inspect(|offer| offer.started.store(true, Ordering::Release))
     }
 }
 
@@ -311,15 +337,21 @@ mod tests {
                 expected_size: 1024,
                 part_path: std::env::temp_dir().join(random_hex(16)),
             };
-            let token = reg.arm_upload(upload, done.clone()).unwrap();
+            let (token, file) = reg.arm_upload(upload, done.clone()).unwrap();
             let mut raw = [0u8; 32];
             hex::decode_to_slice(token, &mut raw).unwrap();
-            raw
+            (raw, file)
         };
-        let token = arm();
+        let (token, mut used) = arm();
         assert!(reg.take(&token).is_some());
         assert!(reg.take(&token).is_none());
-        let revoked = arm();
+        // Only a token nobody used in time ends the wait for the file.
+        let (_, mut unused) = arm();
+        assert!(used.open() && unused.open());
+        used.expires_at = Instant::now();
+        unused.expires_at = Instant::now();
+        assert!(used.open() && !unused.open());
+        let (revoked, _) = arm();
         drop(receiver);
         assert!(reg.take(&revoked).is_none());
     }
