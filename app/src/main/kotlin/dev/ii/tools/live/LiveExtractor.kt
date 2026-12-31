@@ -210,7 +210,7 @@ object LiveExtractor {
 
         fun absorb(rv: RemoteViews?, collectLogos: Boolean = false) {
             if (rv == null) return
-            val inf = inflate(ctx, sbn.packageName, rv, collectLogos)
+            val inf = inflate(ctx, sbn.packageName, rv, keepRepeats = isGoogleSports, collectLogos = collectLogos)
             rawLines = addTexts(rawLines, inf.texts, keepRepeats = isGoogleSports)
             if (collectLogos && rawLogos.isEmpty() && inf.logos.isNotEmpty()) {
                 rawLogos += inf.logos
@@ -421,17 +421,22 @@ object LiveExtractor {
         )
     }
 
-    private class Inflated {
+    /** What one view says, up to [MAX_LINES] texts; [keepRepeats] as in [addTexts]. */
+    internal class Inflated(private val keepRepeats: Boolean) {
         val texts = ArrayList<String>()
         val logos = ArrayList<String>(2)
         // Segmented steppers draw one bar per step; their sum is the real progress.
         var progress = 0L
         var max = 0L
         var indeterminate = false
+
+        fun add(text: String) {
+            if (texts.size < MAX_LINES && (keepRepeats || text !in texts)) texts += text
+        }
     }
 
-    private fun inflate(ctx: Context, pkg: String, rv: RemoteViews, collectLogos: Boolean = false): Inflated {
-        val out = Inflated()
+    private fun inflate(ctx: Context, pkg: String, rv: RemoteViews, keepRepeats: Boolean, collectLogos: Boolean): Inflated {
+        val out = Inflated(keepRepeats)
         val root = runCatching { rv.apply(ctx, FrameLayout(ctx)) }.getOrElse { firstErr ->
             runCatching {
                 val pkgCtx = ctx.createPackageContext(pkg, Context.CONTEXT_IGNORE_SECURITY)
@@ -469,7 +474,7 @@ object LiveExtractor {
         when (v) {
             is TextView -> {
                 val s = v.text?.toString()?.trim().orEmpty()
-                if (s.isNotEmpty() && out.texts.distinct().size < MAX_LINES) out.texts += s
+                if (s.isNotEmpty()) out.add(s)
             }
             is ImageView -> {
                 if (collectLogos && out.logos.size < 2) {
