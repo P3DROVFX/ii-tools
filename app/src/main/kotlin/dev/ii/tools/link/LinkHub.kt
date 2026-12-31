@@ -32,6 +32,7 @@ import dev.ii.tools.files.FileServer
 import dev.ii.tools.gallery.Gallery
 import dev.ii.tools.media.PcLyrics
 import dev.ii.tools.media.PcMedia
+import dev.ii.tools.media.PcMix
 import dev.ii.tools.media.PcQueue
 import dev.ii.tools.media.PhoneMedia
 import dev.ii.tools.pcactions.PcActions
@@ -582,6 +583,7 @@ object LinkHub {
         PcMedia.clear()
         PcLyrics.onLinkLost()
         PcQueue.onLinkLost()
+        PcMix.onLinkLost()
         ClipHistory.onLinkLost()
         PcLive.update(app, link?.shown?.get("pcLive")?.optJSONArray("items") ?: org.json.JSONArray())
         link?.shown?.get("pcMedia")?.let { PcMedia.update(app, it) }
@@ -1551,6 +1553,7 @@ object LinkHub {
             PcMedia.clear()
             PcLyrics.onLinkLost()
             PcQueue.onLinkLost()
+            PcMix.onLinkLost()
             ClipHistory.onLinkLost()
             VoiceAvatars.releaseMemory()
         }
@@ -1880,7 +1883,7 @@ object LinkHub {
                 }
             }
             "pcQueue" -> if (selected) PcQueue.update(m)
-            "pcMix" -> if (selected) dev.ii.tools.media.PcMix.onMessage(m)
+            "pcMix" -> if (selected) PcMix.onMessage(m)
             "handoff" -> dev.ii.tools.media.Handoff.onPc(app, m)
             "modeActions" -> if (selected) dev.ii.tools.routines.ModeCatalog.onMessage(app, m)
             "files" -> FileServer.command(app, m)
