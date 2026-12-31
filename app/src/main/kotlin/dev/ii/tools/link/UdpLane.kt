@@ -31,6 +31,7 @@ import kotlin.concurrent.withLock
 internal class UdpLane(
     host: InetAddress,
     private val size: Long,
+    openSocket: () -> DatagramSocket = ::DatagramSocket,
     private val onProgress: (Long) -> Unit = {},
 ) {
     enum class End {
@@ -87,12 +88,13 @@ internal class UdpLane(
         private const val SETTLED: Byte = 2
     }
 
-    private val socket = DatagramSocket().apply { sendBufferSize = 2 shl 20 }
+    /** Null when the system gives none: the lane, already open by then, carries the whole file. */
+    private val socket = runCatching(openSocket).getOrNull()?.apply { runCatching { sendBufferSize = 2 shl 20 } }
     private val sizes = (if (host.address.size == 4) SIZES_4 else SIZES_6).clone()
     private val address = host
 
-    /** Where the PC is to send its answers. */
-    val port: Int get() = socket.localPort
+    /** Where the PC is to send its answers, 0 without a socket. */
+    val port: Int get() = socket?.localPort ?: 0
 
     private lateinit var dataKey: SecretKeySpec
     private lateinit var ackKey: SecretKeySpec
@@ -154,9 +156,10 @@ internal class UdpLane(
      * and is where the unread rest still is if the answer is [End.STALLED].
      */
     fun send(offer: ByteArray, input: InputStream): End {
+        val socket = socket
         val pcPort = ByteBuffer.wrap(offer).short.toInt() and 0xFFFF
-        if (pcPort == 0) {
-            socket.close()
+        if (socket == null || pcPort == 0) {
+            close()
             return finish(End.STALLED)
         }
         dataKey = SecretKeySpec(offer, 2, 16, "AES")
@@ -203,7 +206,7 @@ internal class UdpLane(
 
     /** For a lane that broke before [send], which closes the socket itself. */
     fun close() {
-        socket.close()
+        socket?.close()
     }
 
     /** Ends [send] from another thread: the PC closed the lane. */
@@ -259,7 +262,7 @@ internal class UdpLane(
                 val number = lock.withLock { nextPacket++ }
                 val packet = sealer.seal(T_PROBE, number, bytes - HEADER - TAG)
                 // Too large for this network's own MTU: the next size will do.
-                runCatching { socket.send(packet) }
+                runCatching { socket?.send(packet) }
             }
             lock.withLock {
                 if (end == null && probeHeard < sizes[0]) changed.await(15, TimeUnit.MILLISECONDS)
@@ -398,7 +401,7 @@ internal class UdpLane(
                 System.arraycopy(window, index % WINDOW * chunk, plain, CHUNK_HEADER, n)
                 val packet = sealer.seal(T_DATA, numbers[i], CHUNK_HEADER + n)
                 // A full queue or a network that is gone for now: missing, like any lost packet.
-                runCatching { socket.send(packet) }
+                runCatching { socket?.send(packet) }
             }
         }
     }
@@ -442,6 +445,7 @@ internal class UdpLane(
     // ── Back ──────────────────────────────────────────────────────────────
 
     private fun answers() {
+        val socket = socket ?: return
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         val buf = ByteArray(2048)
         val packet = DatagramPacket(buf, buf.size)
