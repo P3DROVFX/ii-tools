@@ -12,10 +12,12 @@ use futures_util::{SinkExt, StreamExt};
 #[cfg(not(windows))]
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
 
 use crate::backend::PlatformBackend;
 use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters};
@@ -242,14 +244,14 @@ impl ServerState {
         Ok(())
     }
 
-    /// Notes that the phone has `text`. False when it had it already.
+    /// Whether the phone still needs `text`.
     fn new_clip(&self, peer: &str, text: &str) -> bool {
-        let hash = sha256_hex(text);
-        self.clips
-            .lock()
-            .unwrap()
-            .insert(peer.to_string(), hash.clone())
-            != Some(hash)
+        self.clips.lock().unwrap().get(peer) != Some(&sha256_hex(text))
+    }
+
+    /// Notes that the phone has the copy with this hash.
+    fn has_clip(&self, peer: &str, hash: String) {
+        self.clips.lock().unwrap().insert(peer.to_string(), hash);
     }
 
     fn authenticate(&self, first: &Value) -> std::io::Result<(Option<String>, Value)> {
@@ -365,6 +367,23 @@ pub async fn run_server_on(
     }
 }
 
+/// Sends a copy and right behind it a ping with its hash, which this returns: a write also
+/// succeeds on a connection that is already dead, but only a phone that read the copy answers.
+async fn send_clip<S>(
+    ws: &mut WebSocketStream<S>,
+    text: &str,
+) -> Result<String, tokio_tungstenite::tungstenite::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let hash = sha256_hex(text);
+    ws.send(Message::Text(clip_text_msg(text).to_string().into()))
+        .await?;
+    ws.send(Message::Ping(hash.clone().into_bytes().into()))
+        .await?;
+    Ok(hash)
+}
+
 async fn handle_client(
     stream: TcpStream,
     acceptor: TlsAcceptor,
@@ -434,12 +453,13 @@ async fn handle_client(
         .await?;
     }
 
+    // Hash of the last copy sent, until the phone answers that it has it.
+    let mut clip_sent: Option<String> = None;
     if settings.enabled(Clipboard) && !state.backend.is_locked() {
         // What was copied while this phone was away.
         let copied = state.backend.clipboard_text();
         if let Some(text) = copied.filter(|t| state.new_clip(&authed_peer_id, t)) {
-            ws.send(Message::Text(clip_text_msg(&text).to_string().into()))
-                .await?;
+            clip_sent = Some(send_clip(&mut ws, &text).await?);
         }
     }
 
@@ -528,8 +548,7 @@ async fn handle_client(
                         if quiet {
                             held_clip = Some(text);
                         } else {
-                            state.new_clip(&authed_peer_id, &text);
-                            let _ = ws.send(Message::Text(clip_text_msg(&text).to_string().into())).await;
+                            clip_sent = send_clip(&mut ws, &text).await.ok();
                         }
                     }
                     HostEvent::ClipboardHistoryChanged if settings.enabled(Clipboard) && clip_history_sub && !state.backend.is_locked() => {
@@ -576,8 +595,7 @@ async fn handle_client(
                                     let locked = state.backend.is_locked();
                                     let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
                                     if let Some(text) = held_clip.take_if(|_| !locked) {
-                                        state.new_clip(&authed_peer_id, &text);
-                                        let _ = ws.send(Message::Text(clip_text_msg(&text).to_string().into())).await;
+                                        clip_sent = send_clip(&mut ws, &text).await.ok();
                                     }
                                     if !settings.enabled(Audio) { continue; }
                                     if let Some(audio) = state.backend.audio_state() {
@@ -685,8 +703,9 @@ async fn handle_client(
                                 let res = handle_cmd(state.backend.as_ref(), action, arg);
                                 if let (Ok(()), "clip", Some(text)) = (res, action, arg.and_then(|a| a["text"].as_str())) {
                                     // The phone's own copy doesn't go back to it.
-                                    state.new_clip(&authed_peer_id, text);
+                                    state.has_clip(&authed_peer_id, sha256_hex(text));
                                     held_clip = None;
+                                    clip_sent = None;
                                 }
                                 let reply = match res {
                                     Ok(()) => ok_msg(id),
@@ -822,6 +841,11 @@ async fn handle_client(
                     }
                     Message::Ping(p) => {
                         let _ = ws.send(Message::Pong(p)).await;
+                    }
+                    Message::Pong(hash) => {
+                        if let Some(hash) = clip_sent.take_if(|sent| sent.as_bytes() == &hash[..]) {
+                            state.has_clip(&authed_peer_id, hash);
+                        }
                     }
                     Message::Close(_) => break,
                     _ => {}
@@ -1063,6 +1087,7 @@ mod e2e_tests {
         assert_eq!(next_json(&mut ws).await["t"], "state");
         assert_eq!(next_json(&mut ws).await["text"], "two");
         assert_eq!(next_json(&mut ws).await["t"], "audio");
+        nothing_else!(ws);
 
         // Only a copy the phone hasn't had comes with a new connection.
         let auth = json!({"t":"auth","id":paired["id"],"token":paired["token"]});
@@ -1070,9 +1095,19 @@ mod e2e_tests {
         nothing_else!(ws);
         copy("three");
         assert_eq!(next_json(&mut ws).await["text"], "three");
+        nothing_else!(ws);
         *backend.copied.lock().unwrap() = Some("away".into());
         let (mut ws, _) = connect(auth.clone()).await;
         assert_eq!(next_json(&mut ws).await["text"], "away");
+
+        // What went out on a connection that was already dead comes again.
+        nothing_else!(ws);
+        copy("lost");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(ws);
+        let (mut ws, _) = connect(auth.clone()).await;
+        let again = tokio::time::timeout(Duration::from_secs(5), next_json(&mut ws)).await;
+        assert_eq!(again.unwrap()["text"], "lost");
 
         // Nor does the phone get its own text back.
         ask!(ws, {"t":"cmd","id":7,"a":"clip","arg":{"text":"mine"}});
