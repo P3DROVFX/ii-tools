@@ -8,6 +8,7 @@ pub struct StubBackend {
     pub input: Mutex<Vec<String>>,
     locked: Mutex<bool>,
     audio: Mutex<AudioState>,
+    pub copied: Mutex<Option<String>>,
     media: Mutex<PcMediaState>,
     clips: Mutex<Vec<ClipHistoryItem>>,
 }
@@ -39,6 +40,7 @@ impl StubBackend {
                     mute: false,
                 }],
             }),
+            copied: Mutex::default(),
             media: Mutex::new(PcMediaState {
                 id: "stub-gsmtc".into(),
                 app: "Spotify".into(),
@@ -200,6 +202,10 @@ impl PlatformBackend for StubBackend {
         list.truncate(50);
         println!("[stub] clipboard <- ({} bytes)", text.len());
         Ok(())
+    }
+
+    fn clipboard_text(&self) -> Option<String> {
+        self.copied.lock().unwrap().clone()
     }
 
     fn clipboard_history(&self, offset: usize, limit: usize) -> (usize, Vec<ClipHistoryItem>) {

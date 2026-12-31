@@ -7,8 +7,8 @@ use tokio::sync::broadcast;
 use windows::core::w;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
-    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
-    SetClipboardData,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -202,10 +202,51 @@ fn write_clipboard_text(owner: HWND, text: &str) -> Result<(), CmdErr> {
     }
 }
 
+pub fn current_text() -> Option<String> {
+    read_clipboard_text(HWND::default())
+}
+
+/// Password managers and private browser windows mark what they copy with these formats.
+/// The last two hold a DWORD, and 0 asks to stay out of the history or on this PC.
+/// https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
+unsafe fn is_private() -> bool {
+    let has = |name| {
+        let format = RegisterClipboardFormatW(name);
+        IsClipboardFormatAvailable(format).is_ok().then_some(format)
+    };
+    if has(w!("ExcludeClipboardContentFromMonitorProcessing")).is_some()
+        || has(w!("Clipboard Viewer Ignore")).is_some()
+    {
+        return true;
+    }
+    [
+        w!("CanIncludeInClipboardHistory"),
+        w!("CanUploadToCloudClipboard"),
+    ]
+    .into_iter()
+    .filter_map(has)
+    .any(|format| {
+        let Ok(handle) = GetClipboardData(format) else {
+            return true;
+        };
+        let hmem = HGLOBAL(handle.0);
+        if GlobalSize(hmem) < std::mem::size_of::<u32>() {
+            return true;
+        }
+        let ptr = GlobalLock(hmem) as *const u32;
+        let private = ptr.is_null() || ptr.read_unaligned() == 0;
+        let _ = GlobalUnlock(hmem);
+        private
+    })
+}
+
 fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     unsafe {
         OpenClipboard(hwnd).ok()?;
         let out = (|| -> Option<String> {
+            if is_private() {
+                return None;
+            }
             let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
             let hmem = HGLOBAL(handle.0);
             let units = GlobalSize(hmem) / std::mem::size_of::<u16>();
@@ -254,4 +295,35 @@ unsafe extern "system" fn clip_wnd_proc(
         }
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_marked_as_private_are_not_read() {
+        let set = |name, value: u32| unsafe {
+            OpenClipboard(HWND::default()).unwrap();
+            EmptyClipboard().unwrap();
+            let put = |format, data: &[u8]| {
+                let hmem = GlobalAlloc(GMEM_MOVEABLE, data.len()).unwrap();
+                let ptr = GlobalLock(hmem) as *mut u8;
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+                let _ = GlobalUnlock(hmem);
+                SetClipboardData(format, HANDLE(hmem.0)).unwrap();
+            };
+            put(CF_UNICODETEXT, &[b'a', 0, 0, 0]);
+            put(RegisterClipboardFormatW(name), &value.to_le_bytes());
+            CloseClipboard().unwrap();
+        };
+        set(w!("CanIncludeInClipboardHistory"), 1);
+        assert_eq!(current_text().as_deref(), Some("a"));
+        set(w!("CanIncludeInClipboardHistory"), 0);
+        assert_eq!(current_text(), None);
+        set(w!("CanUploadToCloudClipboard"), 0);
+        assert_eq!(current_text(), None);
+        set(w!("ExcludeClipboardContentFromMonitorProcessing"), 1);
+        assert_eq!(current_text(), None);
+    }
 }

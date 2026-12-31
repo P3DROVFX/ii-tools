@@ -224,6 +224,10 @@ impl PlatformBackend for WindowsBackend {
         self.clipboard.set_text(text)
     }
 
+    fn clipboard_text(&self) -> Option<String> {
+        (!self.is_locked()).then(clipboard::current_text).flatten()
+    }
+
     fn clipboard_history(&self, offset: usize, limit: usize) -> (usize, Vec<ClipHistoryItem>) {
         self.clipboard.history(offset, limit)
     }

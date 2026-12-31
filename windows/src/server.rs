@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -11,10 +12,12 @@ use futures_util::{SinkExt, StreamExt};
 #[cfg(not(windows))]
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
 
 use crate::backend::PlatformBackend;
 use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters, Beacon, ANSWER_WAIT};
@@ -180,6 +183,8 @@ pub struct ServerState {
     pub settings: watch::Sender<Settings>,
     pub updates: watch::Sender<()>,
     pub wanted: watch::Sender<bool>,
+    /// Hash of the last copy each phone got or sent, so a reconnect doesn't repeat it.
+    clips: Mutex<HashMap<String, String>>,
     watchers: std::sync::Once,
 }
 
@@ -213,6 +218,7 @@ impl ServerState {
             devices: Devices::default(),
             settings: watch::channel(settings).0,
             updates: watch::channel(()).0,
+            clips: Mutex::default(),
             watchers: std::sync::Once::new(),
         }))
     }
@@ -283,6 +289,7 @@ impl ServerState {
         self.identity.save_peers(&remaining)?;
         *peers = remaining;
         drop(peers);
+        self.clips.lock().unwrap().remove(id);
         self.devices.forget(self, id);
         self.beacon.addresses.set(id, None);
         self.refresh_listener();
@@ -306,6 +313,16 @@ impl ServerState {
         }
         self.changed();
         Ok(())
+    }
+
+    /// Whether the phone still needs `text`.
+    fn new_clip(&self, peer: &str, text: &str) -> bool {
+        self.clips.lock().unwrap().get(peer) != Some(&sha256_hex(text))
+    }
+
+    /// Notes that the phone has the copy with this hash.
+    fn has_clip(&self, peer: &str, hash: String) {
+        self.clips.lock().unwrap().insert(peer.to_string(), hash);
     }
 
     fn authenticate(&self, first: &Value) -> std::io::Result<(Option<String>, Value)> {
@@ -436,6 +453,23 @@ pub async fn run_server_on(
     }
 }
 
+/// Sends a copy and right behind it a ping with its hash, which this returns: a write also
+/// succeeds on a connection that is already dead, but only a phone that read the copy answers.
+async fn send_clip<S>(
+    ws: &mut WebSocketStream<S>,
+    text: &str,
+) -> Result<String, tokio_tungstenite::tungstenite::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let hash = sha256_hex(text);
+    ws.send(Message::Text(clip_text_msg(text).to_string().into()))
+        .await?;
+    ws.send(Message::Ping(hash.clone().into_bytes().into()))
+        .await?;
+    Ok(hash)
+}
+
 async fn handle_client(
     stream: TcpStream,
     acceptor: TlsAcceptor,
@@ -511,11 +545,23 @@ async fn handle_client(
         .await?;
     }
 
+    // Hash of the last copy sent, until the phone answers that it has it.
+    let mut clip_sent: Option<String> = None;
+    if settings.enabled(Clipboard) && !state.backend.is_locked() {
+        // What was copied while this phone was away.
+        let copied = state.backend.clipboard_text();
+        if let Some(text) = copied.filter(|t| state.new_clip(&authed_peer_id, t)) {
+            clip_sent = Some(send_clip(&mut ws, &text).await?);
+        }
+    }
+
     let mut ping_interval = tokio::time::interval(Duration::from_secs(60));
     ping_interval.tick().await;
     let mut lost = false;
 
     let mut quiet = false;
+    // The latest copy while the phone's screen is off.
+    let mut held_clip: Option<String> = None;
     let mut clip_history_sub = false;
     let mut incoming: Option<IncomingFile> = None;
     let mut pad = PadTracker::default();
@@ -536,6 +582,7 @@ async fn handle_client(
             }
             _ = changes.changed() => {
                 let old = std::mem::replace(&mut settings, changes.borrow_and_update().clone());
+                held_clip = held_clip.filter(|_| settings.enabled(Clipboard));
                 if !settings.enabled(Clipboard) { clip_history_sub = false; }
                 if !settings.enabled(Remote) {
                     pad.reset(100.0, 60.0);
@@ -596,6 +643,12 @@ async fn handle_client(
                         }
                         if !quiet {
                             let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
+                            // The phone may have woken while the desktop was still locked.
+                            if !locked && settings.enabled(Clipboard) && !state.backend.is_locked() {
+                                if let Some(text) = held_clip.take() {
+                                    clip_sent = send_clip(&mut ws, &text).await.ok();
+                                }
+                            }
                         }
                     }
                     HostEvent::AudioChanged(audio) if settings.enabled(Audio) => {
@@ -608,8 +661,11 @@ async fn handle_client(
                         let _ = ws.send(Message::Text(pc_media_msg(media.as_ref()).to_string().into())).await;
                     }
                     HostEvent::ClipboardText(text) if settings.enabled(Clipboard) && !state.backend.is_locked() => {
-                        if !quiet {
-                            let _ = ws.send(Message::Text(clip_text_msg(&text).to_string().into())).await;
+                        if quiet {
+                            held_clip = Some(text);
+                        } else {
+                            held_clip = None;
+                            clip_sent = send_clip(&mut ws, &text).await.ok();
                         }
                     }
                     HostEvent::ClipboardHistoryChanged if settings.enabled(Clipboard) && clip_history_sub && !state.backend.is_locked() => {
@@ -654,7 +710,11 @@ async fn handle_client(
                                 quiet = v.get("on").and_then(Value::as_bool).unwrap_or(false);
                                 session.set_quiet(quiet);
                                 if was_quiet && !quiet {
-                                    let _ = ws.send(Message::Text(state_msg(state.backend.is_locked()).to_string().into())).await;
+                                    let locked = state.backend.is_locked();
+                                    let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
+                                    if let Some(text) = held_clip.take_if(|_| !locked) {
+                                        clip_sent = send_clip(&mut ws, &text).await.ok();
+                                    }
                                     if !settings.enabled(Audio) { continue; }
                                     if let Some(audio) = state.backend.audio_state() {
                                         let _ = ws.send(Message::Text(audio_msg(&audio).to_string().into())).await;
@@ -759,6 +819,12 @@ async fn handle_client(
                                     continue;
                                 }
                                 let res = handle_cmd(state.backend.as_ref(), action, arg);
+                                if let (Ok(()), "clip", Some(text)) = (res, action, arg.and_then(|a| a["text"].as_str())) {
+                                    // The phone's own copy doesn't go back to it.
+                                    state.has_clip(&authed_peer_id, sha256_hex(text));
+                                    held_clip = None;
+                                    clip_sent = None;
+                                }
                                 let reply = match res {
                                     Ok(()) => ok_msg(id),
                                     Err(e) => err_msg(id, e),
@@ -901,6 +967,11 @@ async fn handle_client(
                     }
                     Message::Ping(p) => {
                         let _ = ws.send(Message::Pong(p)).await;
+                    }
+                    Message::Pong(hash) => {
+                        if let Some(hash) = clip_sent.take_if(|sent| sent.as_bytes() == &hash[..]) {
+                            state.has_clip(&authed_peer_id, hash);
+                        }
                     }
                     Message::Close(_) => break,
                     _ => {}
@@ -1282,6 +1353,103 @@ mod e2e_tests {
                 return serde_json::from_str(&txt).expect("valid json");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn copies_wait_for_the_screen_and_for_a_reconnect() {
+        let dir = std::env::temp_dir().join(format!("ii-win-clip-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let connector = tls_connector(&identity.fingerprint);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let backend = Arc::new(StubBackend::new());
+        let state = ServerState::new("PC".into(), port, identity, backend.clone()).unwrap();
+        let uri = state.open_pairing();
+        let secret = uri.split("&s=").nth(1).unwrap().split('&').next().unwrap();
+        let server = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let _ = run_server_on(listener, state).await;
+            }
+        });
+        let connect = |first: Value| {
+            let connector = connector.clone();
+            async move {
+                let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let name = ServerName::try_from("localhost").unwrap();
+                let tls = connector.connect(name, tcp).await.unwrap();
+                let url = format!("wss://127.0.0.1:{port}/iilink/1");
+                let (mut ws, _) = tokio_tungstenite::client_async(url, tls).await.unwrap();
+                ws.send(Message::Text(first.to_string().into()))
+                    .await
+                    .unwrap();
+                let welcome = next_json(&mut ws).await;
+                for t in ["hello", "state", "audio", "pcMedia"] {
+                    assert_eq!(next_json(&mut ws).await["t"], t);
+                }
+                (ws, welcome)
+            }
+        };
+        macro_rules! ask {
+            ($ws:expr, $msg:tt) => {
+                $ws.send(Message::Text(json!($msg).to_string().into()))
+                    .await
+                    .unwrap()
+            };
+        }
+        // The answer to a ping shows that nothing else came before it.
+        macro_rules! nothing_else {
+            ($ws:expr) => {
+                ask!($ws, {"t":"ping","id":1});
+                assert_eq!(next_json(&mut $ws).await["t"], "pong");
+            };
+        }
+        let copy = |text: &str| {
+            *backend.copied.lock().unwrap() = Some(text.to_string());
+            let _ = state.events.send(HostEvent::ClipboardText(text.into()));
+        };
+
+        let (mut ws, paired) = connect(json!({"t":"pair","secret":secret,"name":"Phone"})).await;
+        ask!(ws, {"t":"quiet","on":true});
+        nothing_else!(ws);
+        copy("one");
+        copy("two");
+        nothing_else!(ws);
+        ask!(ws, {"t":"quiet","on":false});
+        assert_eq!(next_json(&mut ws).await["t"], "state");
+        assert_eq!(next_json(&mut ws).await["text"], "two");
+        assert_eq!(next_json(&mut ws).await["t"], "audio");
+        nothing_else!(ws);
+
+        // Only a copy the phone hasn't had comes with a new connection.
+        let auth = json!({"t":"auth","id":paired["id"],"token":paired["token"]});
+        let (mut ws, _) = connect(auth.clone()).await;
+        nothing_else!(ws);
+        copy("three");
+        assert_eq!(next_json(&mut ws).await["text"], "three");
+        nothing_else!(ws);
+        *backend.copied.lock().unwrap() = Some("away".into());
+        let (mut ws, _) = connect(auth.clone()).await;
+        assert_eq!(next_json(&mut ws).await["text"], "away");
+
+        // What went out on a connection that was already dead comes again.
+        nothing_else!(ws);
+        copy("lost");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(ws);
+        let (mut ws, _) = connect(auth.clone()).await;
+        let again = tokio::time::timeout(Duration::from_secs(5), next_json(&mut ws)).await;
+        assert_eq!(again.unwrap()["text"], "lost");
+
+        // Nor does the phone get its own text back.
+        ask!(ws, {"t":"cmd","id":7,"a":"clip","arg":{"text":"mine"}});
+        assert_eq!(next_json(&mut ws).await["t"], "ok");
+        *backend.copied.lock().unwrap() = Some("mine".into());
+        let (mut ws, _) = connect(auth).await;
+        nothing_else!(ws);
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
