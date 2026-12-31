@@ -75,14 +75,26 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(dir: &Path) -> io::Result<Self> {
-        let saved = store::load(&dir.join("settings.json"), Self::parse)?;
-        Ok(saved.unwrap_or_default())
+        let path = dir.join("settings.json");
+        if let Some(saved) = store::load(&path, Self::parse)? {
+            return Ok(saved);
+        }
+        // A damaged file must never grant a paired phone more permissions.
+        if path.try_exists()? || dir.join("settings.json.bak").try_exists()? {
+            return Ok(Self {
+                disabled: Feature::ALL.into_iter().collect(),
+            });
+        }
+        Ok(Self::default())
     }
 
     /// Skips a feature this version doesn't know, saved by a newer one.
     fn parse(data: &[u8]) -> Option<Self> {
         let saved: Value = serde_json::from_slice(data).ok()?;
         let disabled = saved["disabled"].as_array()?;
+        if disabled.iter().any(|f| !f.is_string()) {
+            return None;
+        }
         Some(Self {
             disabled: disabled
                 .iter()
@@ -166,7 +178,8 @@ mod tests {
         let path = dir.join("settings.json");
 
         fs::write(&path, "").unwrap();
-        assert_eq!(Settings::load(&dir).unwrap(), Settings::default());
+        let recovered = Settings::load(&dir).unwrap();
+        assert!(Feature::ALL.iter().all(|&f| !recovered.enabled(f)));
 
         fs::write(&path, r#"{"disabled":["gallery","power"]}"#).unwrap();
         let mut settings = Settings::load(&dir).unwrap();
