@@ -39,15 +39,13 @@ impl Identity {
             let (cert, key) = (fs::read(&cert_path)?, fs::read(&key_path)?);
             match Self::from_der(state_dir, cert, key) {
                 Ok(identity) => return Ok(identity),
-                Err(e) => {
-                    // Phones trust this PC by its certificate, so they have to pair again.
-                    eprintln!("[identity] damaged certificate or key, making new ones: {e}");
-                    store::set_aside(&cert_path);
-                    store::set_aside(&key_path);
-                    store::set_aside(&state_dir.join("peers.json"));
-                }
+                Err(e) => eprintln!("[identity] damaged certificate or key: {e}"),
             }
         }
+        // Phones trust this PC by its certificate, so with a new one they have to pair again.
+        store::set_aside(&cert_path);
+        store::set_aside(&key_path);
+        store::set_aside(&state_dir.join("peers.json"));
 
         let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
         let mut params = CertificateParams::new(vec!["ii-tools-windows".to_string()])?;
@@ -145,15 +143,15 @@ mod tests {
     fn damaged_identity_files_recover() {
         let dir = std::env::temp_dir().join(format!("ii-identity-{}", random_hex(6)));
         let first = Identity::load_or_create(&dir).unwrap();
-        let peer = Peer {
-            id: "a".into(),
+        let peer = |id: &str| Peer {
+            id: id.into(),
             name: "Phone".into(),
             model: String::new(),
             token_hash: sha256_hex("t"),
             paired_at: 1,
             last_seen: 1,
         };
-        first.save_peers(&[peer]).unwrap();
+        first.save_peers(&[peer("a")]).unwrap();
 
         // The phones survive a damaged list, and the certificate stays the same.
         fs::write(dir.join("peers.json"), "").unwrap();
@@ -175,6 +173,16 @@ mod tests {
             Identity::load_or_create(&dir).unwrap().fingerprint,
             new.fingerprint
         );
+
+        // The same when one of the two files is gone.
+        for gone in ["cert.der", "key.der"] {
+            let old = Identity::load_or_create(&dir).unwrap();
+            old.save_peers(&[peer("b")]).unwrap();
+            fs::remove_file(dir.join(gone)).unwrap();
+            let new = Identity::load_or_create(&dir).unwrap();
+            assert_ne!(new.fingerprint, old.fingerprint);
+            assert!(new.load_peers().unwrap().is_empty(), "without {gone}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }
