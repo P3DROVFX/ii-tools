@@ -533,6 +533,12 @@ async fn handle_client(
                         }
                         if !quiet {
                             let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
+                            // The phone may have woken while the desktop was still locked.
+                            if !locked && settings.enabled(Clipboard) && !state.backend.is_locked() {
+                                if let Some(text) = held_clip.take() {
+                                    clip_sent = send_clip(&mut ws, &text).await.ok();
+                                }
+                            }
                         }
                     }
                     HostEvent::AudioChanged(audio) if settings.enabled(Audio) => {
@@ -548,6 +554,7 @@ async fn handle_client(
                         if quiet {
                             held_clip = Some(text);
                         } else {
+                            held_clip = None;
                             clip_sent = send_clip(&mut ws, &text).await.ok();
                         }
                     }
