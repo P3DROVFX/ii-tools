@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The phone's wallpaper on the PC** — *Show my wallpaper on the PC* (Settings and Wallpaper,
+  off by default) sends a small copy of the home and lock wallpapers to the paired Linux
+  shells that draw the phone (`phoneWall`), again only when they change.
 - **Windows 11 x64** — Pair from the native ii tools window, see phone notifications,
   live updates and media, and manage paired devices. The notification area menu controls
   access to eight integrations and startup at sign-in. Closing the window releases the UI.
