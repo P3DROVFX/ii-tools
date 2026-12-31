@@ -78,7 +78,10 @@ object PhoneWall {
 
     fun onPermissionChanged(c: Context) {
         val app = c.applicationContext
-        scope.launch { tellAll(app) }
+        scope.launch {
+            images.withLock { if (!canRead(app)) dir(app).deleteRecursively() }
+            tellAll(app)
+        }
     }
 
     // ── What the PC asks ──────────────────────────────────────────────────
@@ -97,9 +100,19 @@ object PhoneWall {
     fun onImagesAsked(c: Context, pc: String, keys: List<String>) {
         if (!isEnabled(c)) return
         scope.launch {
-            val kept = images.withLock { dir(c).listFiles().orEmpty().associateBy { it.nameWithoutExtension } }
+            val kept = images.withLock {
+                if (!isEnabled(c) || !canRead(c)) {
+                    dir(c).deleteRecursively()
+                    return@launch
+                }
+                dir(c).listFiles().orEmpty().associateBy { it.nameWithoutExtension }
+            }
+            fun allowed() = isEnabled(c) && canRead(c) && LinkHub.onlinePcs().any { it.fingerprint == pc }
             for (file in keys.distinct().mapNotNull(kept::get)) {
-                LinkHub.upload(file.name, file.length(), { file.inputStream() }, "phoneWall", "", waitForLink = false, toPc = pc) { }
+                if (!allowed()) return@launch
+                // The upload can wait behind another file while access is revoked.
+                LinkHub.upload(file.name, file.length(), { if (allowed()) file.inputStream() else null },
+                    "phoneWall", "", waitForLink = false, toPc = pc) { }
             }
         }
     }
@@ -153,7 +166,7 @@ object PhoneWall {
         var lock = ""
         var why = ""
         try {
-            if (!canRead(c)) throw SecurityException("no wallpaper access")
+            if (!isEnabled(c) || !canRead(c)) throw SecurityException("no wallpaper access")
             val wm = WallpaperManager.getInstance(c)
             // The file of a live wallpaper's screen is an older image, or the factory one.
             if (isLive(wm, WallpaperManager.FLAG_SYSTEM)) why = "live" else home = image(c, wm, WallpaperManager.FLAG_SYSTEM)
@@ -162,6 +175,7 @@ object PhoneWall {
             dir(c).listFiles()?.filter { it.nameWithoutExtension != home && it.nameWithoutExtension != lock }?.forEach { it.delete() }
         } catch (e: Exception) {
             android.util.Log.w("IiLink", "phone wallpaper: $e")
+            if (e is SecurityException) dir(c).deleteRecursively()
             home = ""
             lock = ""
             why = if (e is SecurityException) "permission" else ""
