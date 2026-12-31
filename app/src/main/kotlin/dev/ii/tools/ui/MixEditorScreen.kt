@@ -277,7 +277,11 @@ fun MixEditorScreen(
                 title = { Text(stringResource(R.string.mix_save_error), style = Expressive.title(18.sp)) },
                 text = {
                     Text(
-                        if (why == "offline" || why.isEmpty()) stringResource(R.string.mix_save_error_body) else why,
+                        when (why) {
+                            "offline", "" -> stringResource(R.string.mix_save_error_body)
+                            PcMix.OTHER_PC -> stringResource(R.string.mix_save_other_pc)
+                            else -> why
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 },
