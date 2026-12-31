@@ -30,10 +30,8 @@ const MAX_WS_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Cursor pixels per millimetre of finger travel.
 const PAD_SPEED: f32 = 14.0;
-/// A finger that rests moves this much by itself: up to here the cursor waits, so it
-/// doesn't slip off the target while a tap is made.
-const PAD_REST_MM: f32 = 0.5;
-/// How far and how long a finger may go and still tap.
+/// How far and how long a finger may go and still tap. Until it passes one of them the cursor
+/// waits, so it doesn't slip off the target, and then catches up.
 const TAP_MM: f32 = 1.5;
 const TAP_TIME: Duration = Duration::from_millis(300);
 
@@ -107,7 +105,7 @@ impl PadTracker {
                 self.carry.0 += sum_dx / matched as f32 * self.width_mm * PAD_SPEED;
                 self.carry.1 += sum_dy / matched as f32 * self.height_mm * PAD_SPEED;
             }
-            if self.travel_mm > PAD_REST_MM || now - since > TAP_TIME {
+            if self.travel_mm > TAP_MM || now - since > TAP_TIME {
                 let (dx, dy) = (self.carry.0.trunc(), self.carry.1.trunc());
                 self.carry.0 -= dx;
                 self.carry.1 -= dy;
@@ -1004,6 +1002,19 @@ mod pad_tests {
         assert_eq!(slide(0.0, 80), click);
         assert_eq!(slide(0.4, 120), click);
         assert!(slide(0.0, 600).is_empty());
+    }
+
+    #[test]
+    fn a_short_slide_clicks_or_moves_but_never_both() {
+        let click = ["button left true", "button left false"];
+        for mm in [0.6, 1.0, 1.4] {
+            assert_eq!(slide(mm, 120), click, "{mm} mm");
+        }
+        for (mm, ms) in [(1.8, 120), (1.0, 600)] {
+            let input = slide(mm, ms);
+            assert!((moved(&input) - mm * PAD_SPEED).abs() <= 1.0, "{mm} mm");
+            assert!(!input.iter().any(|i| i.starts_with("button")));
+        }
     }
 
     #[test]
