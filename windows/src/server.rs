@@ -1315,6 +1315,18 @@ mod e2e_tests {
         assert!(!state.devices.connected(&ids[0]));
         assert!(state.devices.connected(&ids[1]));
 
+        // Another network with the same addresses: only the system's word tells it apart.
+        while phones.try_recv_from(&mut buf).is_ok() {}
+        let mut asked = state.beacon.check.subscribe();
+        state.beacon.moved.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            asked.changed().await.unwrap();
+            phones.recv_from(&mut buf).await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(state.devices.connected(&ids[1]));
+
         // The address is there for the next start, and goes with the phone.
         let saved = || fs::read_to_string(dir.join("addresses.json")).unwrap();
         assert!(saved().contains(&ids[0]));
