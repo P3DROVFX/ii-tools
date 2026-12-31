@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod backend;
+#[cfg(any(windows, test))]
+mod blocking;
 mod devices;
 mod discovery;
 mod identity;
@@ -85,7 +87,7 @@ fn default_state_dir() -> PathBuf {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
     if let Err(e) = run().await {
         #[cfg(windows)]

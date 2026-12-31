@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::blocking::{off_link, Worker};
 use crate::settings::{Feature, Settings};
 
 use tokio::sync::broadcast;
@@ -43,6 +44,10 @@ fn ensure_runtime() {
     }
     RUNTIME.with(|_| {});
 }
+
+/// How long a phone waits for a state of the PC, and for a command.
+const STATE_WAIT: Duration = Duration::from_secs(2);
+const COMMAND_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Interest {
@@ -126,12 +131,14 @@ pub struct WindowsBackend {
     interest: OnceLock<mpsc::Sender<Interest>>,
     system: system::SystemController,
     audio: audio::AudioController,
-    media: media::MediaController,
     clipboard: clipboard::ClipboardController,
-    notifications: notifications::NotificationController,
     share: share::ShareController,
     input: input::InputController,
     screen: screen::ScreenController,
+    audio_calls: Worker,
+    media_calls: Worker,
+    desktop_calls: Worker,
+    toasts: Worker,
 }
 
 impl WindowsBackend {
@@ -140,14 +147,25 @@ impl WindowsBackend {
             interest: OnceLock::new(),
             system: system::SystemController::new(),
             audio: audio::AudioController::new(),
-            media: media::MediaController::new(),
             clipboard: clipboard::ClipboardController::new(),
-            notifications: notifications::NotificationController::new(),
             share: share::ShareController::new(),
             input: input::InputController::new(),
             screen: screen::ScreenController::new(),
+            audio_calls: Worker::new("ii-audio", ensure_runtime),
+            media_calls: Worker::new("ii-media", ensure_runtime),
+            desktop_calls: Worker::new("ii-desktop", ensure_runtime),
+            toasts: Worker::new("ii-toasts", ensure_runtime),
         }
     }
+}
+
+fn command(
+    worker: &Worker,
+    job: impl FnOnce() -> Result<(), CmdErr> + Send + 'static,
+) -> Result<(), CmdErr> {
+    worker
+        .run(COMMAND_WAIT, job)
+        .unwrap_or(Err(CmdErr::Timeout))
 }
 
 impl PlatformBackend for WindowsBackend {
@@ -191,15 +209,20 @@ impl PlatformBackend for WindowsBackend {
     }
 
     fn audio_state(&self) -> Option<AudioState> {
-        self.audio.snapshot()
+        let audio = self.audio.clone();
+        self.audio_calls
+            .run(STATE_WAIT, move || audio.snapshot())
+            .flatten()
     }
 
     fn set_volume(&self, id: i32, vol: f32) -> Result<(), CmdErr> {
-        self.audio.set_volume(id, vol)
+        let audio = self.audio.clone();
+        command(&self.audio_calls, move || audio.set_volume(id, vol))
     }
 
     fn set_mute(&self, id: i32, mute: bool) -> Result<(), CmdErr> {
-        self.audio.set_mute(id, mute)
+        let audio = self.audio.clone();
+        command(&self.audio_calls, move || audio.set_mute(id, mute))
     }
 
     fn set_default_audio_device(&self, id: i32) -> Result<(), CmdErr> {
@@ -207,15 +230,23 @@ impl PlatformBackend for WindowsBackend {
     }
 
     fn media_state(&self) -> Option<PcMediaState> {
-        self.media.snapshot()
+        self.media_calls
+            .run(STATE_WAIT, || media::MediaController::new().snapshot())
+            .flatten()
     }
 
     fn media_command(&self, op: &str, value: Option<i64>) -> Result<(), CmdErr> {
-        self.media.command(op, value)
+        let op = op.to_string();
+        command(&self.media_calls, move || {
+            media::MediaController::new().command(&op, value)
+        })
     }
 
     fn set_clipboard_text(&self, text: &str) -> Result<(), CmdErr> {
-        self.clipboard.set_text(text)
+        let text = text.to_string();
+        command(&self.desktop_calls, move || {
+            clipboard::ClipboardController::new().set_text(&text)
+        })
     }
 
     fn clipboard_text(&self) -> Option<String> {
@@ -231,7 +262,10 @@ impl PlatformBackend for WindowsBackend {
     }
 
     fn open_url(&self, url: &str) -> Result<(), CmdErr> {
-        self.share.open_url(url)
+        let url = url.to_string();
+        command(&self.desktop_calls, move || {
+            share::ShareController::new().open_url(&url)
+        })
     }
 
     fn on_file_received(
@@ -241,19 +275,24 @@ impl PlatformBackend for WindowsBackend {
         name: &str,
         path: &Path,
     ) -> Result<(), CmdErr> {
-        match purpose {
+        // A copy to another disk takes as long as the file is big.
+        off_link(|| match purpose {
             "share" => self.share.save_to_downloads(name, path),
             "wallpaper" => self.share.set_wallpaper(name, path),
             _ => Err(CmdErr::Unsupported),
-        }
+        })
     }
 
     fn on_phone_notification(&self, tag: String, notif: &PhoneNotification) {
-        self.notifications.show(tag, notif);
+        let notif = notif.clone();
+        self.toasts
+            .post(move || notifications::NotificationController::new().show(tag, &notif));
     }
 
     fn on_phone_notification_dismissed(&self, key: &str) {
-        self.notifications.dismiss(key);
+        let key = key.to_string();
+        self.toasts
+            .post(move || notifications::NotificationController::new().dismiss(&key));
     }
 
     fn pad_move(&self, dx: f32, dy: f32) {
