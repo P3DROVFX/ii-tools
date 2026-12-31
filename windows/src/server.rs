@@ -220,6 +220,9 @@ impl ServerState {
 
     #[cfg(any(windows, test))]
     pub fn set_feature(&self, feature: Feature, on: bool) -> std::io::Result<()> {
+        // The tray and the window can change two permissions at the same time.
+        static CHANGING: Mutex<()> = Mutex::new(());
+        let _changing = CHANGING.lock().unwrap();
         let mut settings = self.settings.borrow().clone();
         if settings.enabled(feature) == on {
             return Ok(());
