@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -120,6 +121,16 @@ struct IncomingFile {
     received: u64,
 }
 
+/// Partial files of transfers that a crash or a power cut left behind.
+fn remove_leftovers(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "part") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 impl ServerState {
     pub fn new(
         name: String,
@@ -127,6 +138,7 @@ impl ServerState {
         identity: Identity,
         backend: Arc<dyn PlatformBackend>,
     ) -> std::io::Result<Arc<Self>> {
+        remove_leftovers(&identity.state_dir.join("incoming"));
         let settings = Settings::load(&identity.state_dir)?;
         let peers = identity.load_peers();
         Ok(Arc::new(Self {
@@ -427,6 +439,8 @@ async fn handle_client(
     let mut incoming: Option<IncomingFile> = None;
     let mut pad = PadTracker::default();
     let (mut lane_done_tx, mut lane_done_rx) = tokio::sync::mpsc::channel::<Completion>(8);
+    // Files on a lane that the phone still waits to hear about.
+    let mut lane_ids: Vec<i64> = Vec::new();
 
     loop {
         tokio::select! {
@@ -442,8 +456,8 @@ async fn handle_client(
                 if !settings.enabled(Remote) { pad.reset(100.0, 60.0); }
                 if !settings.enabled(Sharing) {
                     (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
-                    if let Some(file) = incoming.take() {
-                        ws.send(Message::Text(err_msg(file.upload.id, CmdErr::Disabled).to_string().into())).await?;
+                    for id in lane_ids.drain(..).chain(incoming.take().map(|f| f.upload.id)) {
+                        ws.send(Message::Text(err_msg(id, CmdErr::Disabled).to_string().into())).await?;
                     }
                 }
                 let hello = settings.hello(&state.name, &local_ipv4_addrs(), &wake);
@@ -461,6 +475,7 @@ async fn handle_client(
                 }
             }
             Some((id, res)) = lane_done_rx.recv() => {
+                lane_ids.retain(|&waiting| waiting != id);
                 let reply = match res {
                     Ok(()) => ok_msg(id),
                     Err(e) => err_msg(id, e),
@@ -478,8 +493,8 @@ async fn handle_client(
                     HostEvent::LockChanged(locked) => {
                         if locked {
                             (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
-                            if let Some(file) = incoming.take() {
-                                ws.send(Message::Text(err_msg(file.upload.id, CmdErr::Locked).to_string().into())).await?;
+                            for id in lane_ids.drain(..).chain(incoming.take().map(|f| f.upload.id)) {
+                                ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await?;
                             }
                             state.screens.stop(None, true);
                             state.changed();
@@ -589,7 +604,10 @@ async fn handle_client(
                                 };
                                 if want_lane {
                                     let reply = match state.lanes.arm_upload(upload, lane_done_tx.clone()) {
-                                        Some(token) => json!({"t":"lane","id":id,"token":token}),
+                                        Some(token) => {
+                                            lane_ids.push(id);
+                                            json!({"t":"lane","id":id,"token":token})
+                                        }
                                         None => err_msg(id, CmdErr::Write),
                                     };
                                     ws.send(Message::Text(reply.to_string().into())).await?;
@@ -1161,6 +1179,35 @@ mod e2e_tests {
         assert_eq!(notif_act["a"], "dismiss");
         assert_eq!(notif_act["key"], "k1");
 
+        // 5b. Turning sharing off in the middle of a file tells the phone at once.
+        ws.send(Message::Text(
+            json!({"t":"file","id":43,"name":"big.bin","size":1000,"purpose":"share","target":"downloads","lane":true})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let lane_offer = next_json(&mut ws).await;
+        hex::decode_to_slice(lane_offer["token"].as_str().unwrap(), &mut lane_tok).unwrap();
+        let mut lane_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        lane_tcp.write_all(b"IIL1").await.unwrap();
+        let mut lane_tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), lane_tcp)
+            .await
+            .unwrap();
+        lane_tls.write_all(&lane_tok).await.unwrap();
+        lane_tls.write_all(b"half").await.unwrap();
+        lane_tls.flush().await.unwrap();
+        state.set_feature(Sharing, false).unwrap();
+        let cut = next_json(&mut ws).await;
+        assert_eq!(
+            (&cut["t"], &cut["id"], &cut["code"]),
+            (&json!("err"), &json!(43), &json!("disabled"))
+        );
+        assert_eq!(next_json(&mut ws).await["t"], "hello");
+        lane_tls.read_exact(&mut ack_byte).await.unwrap();
+        assert_eq!(ack_byte[0], 1);
+
         // 6. Test Lock + locked command rejection.
         ws.send(Message::Text(
             json!({"t":"cmd","id":9,"a":"lock"}).to_string().into(),
@@ -1205,5 +1252,24 @@ mod e2e_tests {
 
         srv_task.abort();
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod incoming_tests {
+    use super::*;
+    use crate::backend::StubBackend;
+    use crate::identity::random_hex;
+
+    #[test]
+    fn a_new_start_removes_cut_transfers() {
+        let dir = std::env::temp_dir().join(format!("ii-win-parts-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let incoming = dir.join("incoming");
+        fs::create_dir_all(&incoming).unwrap();
+        fs::write(incoming.join("old.part"), "half").unwrap();
+        ServerState::new("PC".into(), 0, identity, Arc::new(StubBackend::new())).unwrap();
+        assert_eq!(fs::read_dir(&incoming).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
     }
 }
