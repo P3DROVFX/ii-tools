@@ -30,6 +30,15 @@ class LiveExtractorTest {
     }
 
     @Test
+    fun `repeats count towards the limit of lines`() {
+        fun read(keepRepeats: Boolean, texts: List<String>) =
+            LiveExtractor.Inflated(keepRepeats).apply { texts.forEach(::add) }.texts
+        assertEquals(List(12) { "1" }, read(true, List(40) { "1" }))
+        // Elsewhere a repeat is dropped and takes no room from the texts after it.
+        assertEquals(List(12) { "$it" }, read(false, List(40) { "${it / 3}" }))
+    }
+
+    @Test
     fun `other cards still say each thing once`() {
         val first = LiveExtractor.addTexts(emptyList(), listOf("On the way", "10 min", "On the way"), keepRepeats = false)
         assertEquals(listOf("On the way", "10 min"), first)
