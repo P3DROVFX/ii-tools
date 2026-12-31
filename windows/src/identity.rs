@@ -10,6 +10,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::ServerConfig;
 use serde::{Deserialize, Serialize};
 
+use crate::store;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Peer {
@@ -33,22 +35,35 @@ impl Identity {
         let cert_path = state_dir.join("cert.der");
         let key_path = state_dir.join("key.der");
 
-        let (cert_der, key_der) = if cert_path.exists() && key_path.exists() {
-            (fs::read(&cert_path)?, fs::read(&key_path)?)
-        } else {
-            let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-            let mut params = CertificateParams::new(vec!["ii-tools-windows".to_string()])?;
-            params
-                .distinguished_name
-                .push(rcgen::DnType::CommonName, "ii tools Windows");
-            let cert = params.self_signed(&key_pair)?;
-            let cert_bytes = cert.der().to_vec();
-            let key_bytes = key_pair.serialize_der();
-            fs::write(&cert_path, &cert_bytes)?;
-            fs::write(&key_path, &key_bytes)?;
-            (cert_bytes, key_bytes)
-        };
+        if cert_path.exists() && key_path.exists() {
+            let (cert, key) = (fs::read(&cert_path)?, fs::read(&key_path)?);
+            match Self::from_der(state_dir, cert, key) {
+                Ok(identity) => return Ok(identity),
+                Err(e) => eprintln!("[identity] damaged certificate or key: {e}"),
+            }
+        }
+        // Phones trust this PC by its certificate, so with a new one they have to pair again.
+        store::set_aside(&cert_path);
+        store::set_aside(&key_path);
+        store::set_aside(&state_dir.join("peers.json"));
 
+        let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+        let mut params = CertificateParams::new(vec!["ii-tools-windows".to_string()])?;
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "ii tools Windows");
+        let cert = params.self_signed(&key_pair)?.der().to_vec();
+        let key = key_pair.serialize_der();
+        store::replace(&cert_path, &cert)?;
+        store::replace(&key_path, &key)?;
+        Self::from_der(state_dir, cert, key)
+    }
+
+    fn from_der(
+        state_dir: &Path,
+        cert_der: Vec<u8>,
+        key_der: Vec<u8>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let fp = hex::encode(digest(&SHA256, &cert_der).as_ref());
         let cert_chain = vec![CertificateDer::from(cert_der)];
         let priv_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
@@ -67,20 +82,17 @@ impl Identity {
         })
     }
 
-    pub fn load_peers(&self) -> Vec<Peer> {
+    pub fn load_peers(&self) -> std::io::Result<Vec<Peer>> {
         let path = self.state_dir.join("peers.json");
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let saved = store::load(&path, |data| serde_json::from_slice(data).ok())?;
+        Ok(saved.unwrap_or_default())
     }
 
     pub fn save_peers(&self, peers: &[Peer]) -> std::io::Result<()> {
-        let path = self.state_dir.join("peers.json");
-        let tmp = self.state_dir.join("peers.json.tmp");
-        let json = serde_json::to_string_pretty(peers)?;
-        fs::write(&tmp, json)?;
-        fs::rename(tmp, path)
+        store::save(
+            &self.state_dir.join("peers.json"),
+            &serde_json::to_vec_pretty(peers)?,
+        )
     }
 }
 
@@ -125,5 +137,52 @@ mod tests {
         assert_eq!(hash.len(), 64);
         assert!(constant_time_eq(&hash, &sha256_hex(&tok)));
         assert!(!constant_time_eq(&hash, &sha256_hex("other")));
+    }
+
+    #[test]
+    fn damaged_identity_files_recover() {
+        let dir = std::env::temp_dir().join(format!("ii-identity-{}", random_hex(6)));
+        let first = Identity::load_or_create(&dir).unwrap();
+        let peer = |id: &str| Peer {
+            id: id.into(),
+            name: "Phone".into(),
+            model: String::new(),
+            token_hash: sha256_hex("t"),
+            paired_at: 1,
+            last_seen: 1,
+        };
+        first.save_peers(&[peer("a")]).unwrap();
+
+        // The phones survive a damaged list, and the certificate stays the same.
+        fs::write(dir.join("peers.json"), "").unwrap();
+        let again = Identity::load_or_create(&dir).unwrap();
+        assert_eq!(again.fingerprint, first.fingerprint);
+        assert_eq!(again.load_peers().unwrap().len(), 1);
+
+        // Unpairing also takes the phone out of the copy.
+        again.save_peers(&[]).unwrap();
+        fs::write(dir.join("peers.json"), "").unwrap();
+        assert!(again.load_peers().unwrap().is_empty());
+
+        // A new certificate starts with no phones: the old ones don't trust it.
+        fs::write(dir.join("cert.der"), "").unwrap();
+        let new = Identity::load_or_create(&dir).unwrap();
+        assert_ne!(new.fingerprint, first.fingerprint);
+        assert!(new.load_peers().unwrap().is_empty());
+        assert_eq!(
+            Identity::load_or_create(&dir).unwrap().fingerprint,
+            new.fingerprint
+        );
+
+        // The same when one of the two files is gone.
+        for gone in ["cert.der", "key.der"] {
+            let old = Identity::load_or_create(&dir).unwrap();
+            old.save_peers(&[peer("b")]).unwrap();
+            fs::remove_file(dir.join(gone)).unwrap();
+            let new = Identity::load_or_create(&dir).unwrap();
+            assert_ne!(new.fingerprint, old.fingerprint);
+            assert!(new.load_peers().unwrap().is_empty(), "without {gone}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

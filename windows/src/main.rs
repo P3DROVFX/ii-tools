@@ -9,6 +9,7 @@ mod protocol;
 mod screen;
 mod server;
 mod settings;
+mod store;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
