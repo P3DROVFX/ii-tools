@@ -1,7 +1,7 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::devices::Devices;
 #[cfg(any(windows, test))]
@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -118,6 +118,79 @@ struct IncomingFile {
     file: File,
     upload: Upload,
     received: u64,
+}
+
+enum SlowJob {
+    Command(Value, Instant),
+    Finish(Upload, Instant),
+}
+
+// Each controller keeps its own order. Waiting for Windows must not stop the
+// same phone's socket from reading touchpad, keyboard or ping frames.
+fn job_queue(
+    state: &Arc<ServerState>,
+    replies: &mpsc::Sender<Completion>,
+) -> mpsc::Sender<SlowJob> {
+    let (tx, mut rx) = mpsc::channel::<SlowJob>(16);
+    let state = state.clone();
+    let replies = replies.clone();
+    tokio::spawn(async move {
+        while let Some(job) = rx.recv().await {
+            if replies.is_closed() {
+                break;
+            }
+            let state = state.clone();
+            let replies = replies.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if replies.is_closed() {
+                    return;
+                }
+                let (id, action, result) = match &job {
+                    SlowJob::Command(v, queued) => {
+                        let id = v["id"].as_i64().unwrap_or(0);
+                        let action = v["a"].as_str().unwrap_or("");
+                        // The phone already gave up if a previous job took this long.
+                        let result = if queued.elapsed() >= Duration::from_secs(5) {
+                            Err(CmdErr::Timeout)
+                        } else if !state.settings.borrow().allows_command(action) {
+                            Err(CmdErr::Disabled)
+                        } else {
+                            handle_cmd(state.backend.as_ref(), action, v.get("arg"))
+                        };
+                        (id, action, result)
+                    }
+                    SlowJob::Finish(upload, queued) => {
+                        let result = if queued.elapsed() >= Duration::from_secs(60) {
+                            Err(CmdErr::Timeout)
+                        } else if !state.settings.borrow().enabled(Sharing) {
+                            Err(CmdErr::Disabled)
+                        } else {
+                            upload.finish(state.backend.as_ref())
+                        };
+                        (upload.id, "file", result)
+                    }
+                };
+                if replies.blocking_send((id, result)).is_err() || result.is_err() {
+                    return;
+                }
+                match action {
+                    "volume" | "mute" | "default" => {
+                        if let Some(audio) = state.backend.audio_state() {
+                            let _ = state.events.send(HostEvent::AudioChanged(audio));
+                        }
+                    }
+                    "pcMedia" => {
+                        let _ = state
+                            .events
+                            .send(HostEvent::MediaChanged(state.backend.media_state()));
+                    }
+                    _ => {}
+                }
+            })
+            .await;
+        }
+    });
+    tx
 }
 
 impl ServerState {
@@ -425,6 +498,11 @@ async fn handle_client(
     let mut ping_interval = tokio::time::interval(Duration::from_secs(60));
     ping_interval.tick().await;
 
+    let (replies, mut results) = mpsc::channel::<Completion>(32);
+    let audio_jobs = job_queue(&state, &replies);
+    let media_jobs = job_queue(&state, &replies);
+    let share_jobs = job_queue(&state, &replies);
+
     let mut quiet = false;
     let mut clip_history_sub = false;
     let mut incoming: Option<IncomingFile> = None;
@@ -462,6 +540,13 @@ async fn handle_client(
                     } else { None };
                     ws.send(Message::Text(pc_media_msg(media.as_ref()).to_string().into())).await?;
                 }
+            }
+            Some((id, res)) = results.recv() => {
+                let reply = match res {
+                    Ok(()) => ok_msg(id),
+                    Err(e) => err_msg(id, e),
+                };
+                ws.send(Message::Text(reply.to_string().into())).await?;
             }
             Some((id, res)) = lane_done_rx.recv() => {
                 let reply = match res {
@@ -527,9 +612,9 @@ async fn handle_client(
                             continue;
                         } else {
                             drop(f.file);
-                            match f.upload.finish(state.backend.as_ref()) {
-                                Ok(()) => ok_msg(id),
-                                Err(e) => err_msg(id, e),
+                            match share_jobs.try_send(SlowJob::Finish(f.upload, Instant::now())) {
+                                Ok(()) => continue,
+                                Err(_) => err_msg(id, CmdErr::Timeout),
                             }
                         };
                         ws.send(Message::Text(reply.to_string().into())).await?;
@@ -635,6 +720,20 @@ async fn handle_client(
                                     ws.send(Message::Text(err_msg(id, CmdErr::Disabled).to_string().into())).await?;
                                     continue;
                                 }
+                                let queue = match action {
+                                    "volume" | "mute" | "default" => Some(&audio_jobs),
+                                    "pcMedia" => Some(&media_jobs),
+                                    "share" => Some(&share_jobs),
+                                    _ => None,
+                                };
+                                if let Some(queue) = queue {
+                                    if state.backend.is_locked() {
+                                        ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await?;
+                                    } else if queue.try_send(SlowJob::Command(v, Instant::now())).is_err() {
+                                        ws.send(Message::Text(err_msg(id, CmdErr::Timeout).to_string().into())).await?;
+                                    }
+                                    continue;
+                                }
                                 if action == "clipPull" {
                                     if state.backend.is_locked() {
                                         let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
@@ -659,12 +758,6 @@ async fn handle_client(
 
                                 if action == "lock" {
                                     let _ = state.events.send(HostEvent::LockChanged(state.backend.is_locked()));
-                                } else if matches!(action, "volume" | "mute" | "default") {
-                                    if let Some(audio) = state.backend.audio_state() {
-                                        let _ = state.events.send(HostEvent::AudioChanged(audio));
-                                    }
-                                } else if action == "pcMedia" {
-                                    let _ = state.events.send(HostEvent::MediaChanged(state.backend.media_state()));
                                 } else if matches!(action, "clip" | "clipCopyPc") {
                                     let _ = state.events.send(HostEvent::ClipboardHistoryChanged);
                                 }
