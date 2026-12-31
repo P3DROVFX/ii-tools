@@ -57,7 +57,7 @@ impl Feature {
         match self {
             Notifications => &["notifs", "live"],
             Clipboard => &["clip", "clipHistory"],
-            Sharing => &["share", "fileLane", "wallpaper"],
+            Sharing => &["share", "fileLane", "fileLaneUdp", "wallpaper"],
             Phone => &["phoneData", "media"],
             Audio => &["audio", "pcMedia"],
             Remote => &["remote", "touchpad", "present"],

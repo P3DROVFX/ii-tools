@@ -966,13 +966,8 @@ mod e2e_tests {
         let fp = identity.fingerprint.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let state = ServerState::new(
-            "Win11-Test".into(),
-            port,
-            identity,
-            Arc::new(StubBackend::new()),
-        )
-        .unwrap();
+        let backend = Arc::new(StubBackend::new());
+        let state = ServerState::new("Win11-Test".into(), port, identity, backend.clone()).unwrap();
         let pair_uri = state.open_pairing();
         let secret = pair_uri
             .split("&s=")
@@ -1027,6 +1022,7 @@ mod e2e_tests {
         assert!(caps.contains(&"screenMirror"));
         assert!(!caps.contains(&"screenExtend"));
         assert!(caps.contains(&"fileLane"));
+        assert!(caps.contains(&"fileLaneUdp"));
         assert!(caps.contains(&"clipHistory"));
 
         // Consume initial state / audio / pcMedia snapshots.
@@ -1145,6 +1141,56 @@ mod e2e_tests {
         let file_ok = next_json(&mut ws).await;
         assert_eq!(file_ok["t"], "ok");
         assert_eq!(file_ok["id"], 42);
+        assert_eq!(*backend.received.lock().unwrap(), payload);
+
+        // 4b. The same over UDP (IIU1), whose datagrams stop half way: the phone sends the
+        // rest on the lane, from a point before what the PC already has.
+        let chunk = 1200;
+        let payload: Vec<u8> = (0..chunk * 10 + 7)
+            .map(|i| (i * 7 + i / 256) as u8)
+            .collect();
+        ws.send(Message::Text(
+            json!({"t":"file","id":43,"name":"udp.bin","size":payload.len(),"purpose":"share","target":"downloads","lane":true})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let offer = next_json(&mut ws).await;
+        hex::decode_to_slice(offer["token"].as_str().unwrap(), &mut lane_tok).unwrap();
+        let mut lane_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        lane_tcp.write_all(b"IIU1").await.unwrap();
+        let mut lane_tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), lane_tcp)
+            .await
+            .unwrap();
+        lane_tls.write_all(&lane_tok).await.unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_port = socket.local_addr().unwrap().port();
+        lane_tls.write_all(&udp_port.to_be_bytes()).await.unwrap();
+        lane_tls.flush().await.unwrap();
+        let mut offer = [0u8; crate::lane_udp::OFFER_LEN];
+        lane_tls.read_exact(&mut offer).await.unwrap();
+        let mut phone = crate::lane_udp::testing::Phone::new(socket, &offer);
+        for index in 0..5 {
+            let packet = phone.data(&payload, chunk, index);
+            phone.socket.send(&packet).unwrap();
+        }
+        tokio::task::spawn_blocking(move || while phone.answer().is_none_or(|a| a.1 < 5) {})
+            .await
+            .unwrap();
+        let from = chunk * 3;
+        lane_tls
+            .write_all(&(from as u64).to_be_bytes())
+            .await
+            .unwrap();
+        lane_tls.write_all(&payload[from..]).await.unwrap();
+        lane_tls.flush().await.unwrap();
+        lane_tls.read_exact(&mut ack_byte).await.unwrap();
+        assert_eq!(ack_byte[0], 0);
+        let file_ok = next_json(&mut ws).await;
+        assert_eq!((&file_ok["t"], &file_ok["id"]), (&json!("ok"), &json!(43)));
+        assert_eq!(*backend.received.lock().unwrap(), payload);
 
         // 5. Test bidirectional notification dismiss.
         ws.send(Message::Text(
