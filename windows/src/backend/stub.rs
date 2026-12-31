@@ -4,6 +4,8 @@ use std::sync::Mutex;
 
 /// In-memory stub backend for testing the `iilink/1` Windows host profile on Linux.
 pub struct StubBackend {
+    /// The touchpad and keyboard calls, in order.
+    pub input: Mutex<Vec<String>>,
     locked: Mutex<bool>,
     audio: Mutex<AudioState>,
     media: Mutex<PcMediaState>,
@@ -13,6 +15,7 @@ pub struct StubBackend {
 impl StubBackend {
     pub fn new() -> Self {
         Self {
+            input: Mutex::default(),
             locked: Mutex::new(false),
             audio: Mutex::new(AudioState {
                 out: 1,
@@ -60,6 +63,12 @@ impl StubBackend {
                 pinned: false,
             }]),
         }
+    }
+}
+
+impl StubBackend {
+    fn input(&self, event: String) {
+        self.input.lock().unwrap().push(event);
     }
 }
 
@@ -238,5 +247,17 @@ impl PlatformBackend for StubBackend {
 
     fn on_phone_notification_dismissed(&self, key: &str) {
         println!("[stub] dismiss toast: {key}");
+    }
+
+    fn pad_move(&self, dx: f32, dy: f32) {
+        self.input(format!("move {dx} {dy}"));
+    }
+
+    fn pad_scroll(&self, dx: f32, dy: f32) {
+        self.input(format!("scroll {dx} {dy}"));
+    }
+
+    fn pad_button(&self, btn: &str, down: bool) {
+        self.input(format!("button {btn} {down}"));
     }
 }

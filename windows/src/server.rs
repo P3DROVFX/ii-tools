@@ -1,7 +1,7 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::devices::Devices;
 #[cfg(any(windows, test))]
@@ -30,27 +30,44 @@ use crate::screen::{handle_screen_ws, ScreenRegistry};
 const MAX_CONNECTIONS: usize = 64;
 const MAX_WS_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Cursor pixels per millimetre of finger travel.
+const PAD_SPEED: f32 = 14.0;
+/// A finger that rests moves this much by itself: up to here the cursor waits, so it
+/// doesn't slip off the target while a tap is made.
+const PAD_REST_MM: f32 = 0.5;
+/// How far and how long a finger may go and still tap.
+const TAP_MM: f32 = 1.5;
+const TAP_TIME: Duration = Duration::from_millis(300);
+
+type Finger = (u64, f32, f32);
+
 #[derive(Default)]
 struct PadTracker {
     width_mm: f32,
     height_mm: f32,
-    prev_fingers: Vec<(u64, f32, f32)>,
-    moved: bool,
+    prev_fingers: Vec<Finger>,
+    /// Where each finger of this gesture went down.
+    starts: Vec<Finger>,
+    since: Option<Instant>,
+    travel_mm: f32,
+    /// Movement not sent yet: the system only takes whole steps.
+    carry: (f32, f32),
     max_fingers: usize,
 }
 
 impl PadTracker {
     fn reset(&mut self, w: f32, h: f32) {
-        self.width_mm = w.max(40.0);
-        self.height_mm = h.max(40.0);
-        self.prev_fingers.clear();
-        self.moved = false;
-        self.max_fingers = 0;
+        *self = Self {
+            width_mm: w.max(40.0),
+            height_mm: h.max(40.0),
+            ..Self::default()
+        };
     }
 
-    fn update(&mut self, fingers: Vec<(u64, f32, f32)>, backend: &dyn PlatformBackend) {
+    fn update(&mut self, fingers: Vec<Finger>, now: Instant, backend: &dyn PlatformBackend) {
         if fingers.is_empty() {
-            if !self.moved && self.max_fingers > 0 {
+            let quick = self.since.is_some_and(|t| now - t <= TAP_TIME);
+            if quick && self.travel_mm <= TAP_MM {
                 let btn = if self.max_fingers >= 2 {
                     "right"
                 } else {
@@ -59,13 +76,24 @@ impl PadTracker {
                 backend.pad_button(btn, true);
                 backend.pad_button(btn, false);
             }
-            self.prev_fingers.clear();
-            self.moved = false;
-            self.max_fingers = 0;
+            self.reset(self.width_mm, self.height_mm);
             return;
         }
+        let since = *self.since.get_or_insert(now);
         self.max_fingers = self.max_fingers.max(fingers.len());
-        if !self.prev_fingers.is_empty() && fingers.len() == self.prev_fingers.len() {
+        for &(id, x, y) in &fingers {
+            match self.starts.iter().find(|&&(start, _, _)| start == id) {
+                Some(&(_, sx, sy)) => {
+                    let mm = ((x - sx) * self.width_mm).hypot((y - sy) * self.height_mm);
+                    self.travel_mm = self.travel_mm.max(mm);
+                }
+                None => self.starts.push((id, x, y)),
+            }
+        }
+        if fingers.len() != self.prev_fingers.len() {
+            // Pointing and scrolling don't share what is left over.
+            self.carry = (0.0, 0.0);
+        } else {
             let mut sum_dx = 0.0f32;
             let mut sum_dy = 0.0f32;
             let mut matched = 0usize;
@@ -78,19 +106,55 @@ impl PadTracker {
                 }
             }
             if matched > 0 {
-                let dx = (sum_dx / matched as f32) * self.width_mm * 14.0;
-                let dy = (sum_dy / matched as f32) * self.height_mm * 14.0;
-                if dx.abs() > 0.5 || dy.abs() > 0.5 {
-                    self.moved = true;
-                    if fingers.len() == 1 {
-                        backend.pad_move(dx, dy);
-                    } else if fingers.len() == 2 {
-                        backend.pad_scroll(dx * 2.0, -dy * 2.0);
+                self.carry.0 += sum_dx / matched as f32 * self.width_mm * PAD_SPEED;
+                self.carry.1 += sum_dy / matched as f32 * self.height_mm * PAD_SPEED;
+            }
+            if self.travel_mm > PAD_REST_MM || now - since > TAP_TIME {
+                let (dx, dy) = (self.carry.0.trunc(), self.carry.1.trunc());
+                self.carry.0 -= dx;
+                self.carry.1 -= dy;
+                if dx != 0.0 || dy != 0.0 {
+                    match fingers.len() {
+                        1 => backend.pad_move(dx, dy),
+                        2 => backend.pad_scroll(dx * 2.0, -dy * 2.0),
+                        _ => {}
                     }
                 }
             }
         }
         self.prev_fingers = fingers;
+    }
+}
+
+/// The on-screen mouse buttons a phone holds. Its release never comes when the link
+/// drops or the permission goes away in the middle of a drag.
+struct PadButtons {
+    backend: Arc<dyn PlatformBackend>,
+    held: Vec<&'static str>,
+}
+
+impl PadButtons {
+    fn set(&mut self, btn: &str, down: bool) {
+        let Some(btn) = ["left", "right", "middle"].into_iter().find(|b| *b == btn) else {
+            return;
+        };
+        self.held.retain(|b| *b != btn);
+        if down {
+            self.held.push(btn);
+        }
+        self.backend.pad_button(btn, down);
+    }
+
+    fn release(&mut self) {
+        for btn in self.held.drain(..) {
+            self.backend.pad_button(btn, false);
+        }
+    }
+}
+
+impl Drop for PadButtons {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -443,6 +507,10 @@ async fn handle_client(
     let mut clip_history_sub = false;
     let mut incoming: Option<IncomingFile> = None;
     let mut pad = PadTracker::default();
+    let mut buttons = PadButtons {
+        backend: state.backend.clone(),
+        held: Vec::new(),
+    };
     let (mut lane_done_tx, mut lane_done_rx) = tokio::sync::mpsc::channel::<Completion>(8);
 
     loop {
@@ -456,7 +524,10 @@ async fn handle_client(
             _ = changes.changed() => {
                 let old = std::mem::replace(&mut settings, changes.borrow_and_update().clone());
                 if !settings.enabled(Clipboard) { clip_history_sub = false; }
-                if !settings.enabled(Remote) { pad.reset(100.0, 60.0); }
+                if !settings.enabled(Remote) {
+                    pad.reset(100.0, 60.0);
+                    buttons.release();
+                }
                 if !settings.enabled(Sharing) {
                     (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
                     if let Some(file) = incoming.take() {
@@ -493,6 +564,8 @@ async fn handle_client(
                 let Ok(ev) = ev else { continue };
                 match ev {
                     HostEvent::LockChanged(locked) => {
+                        // The lock screen takes no input: let go once the desktop is back.
+                        if !locked { buttons.release(); }
                         if locked {
                             (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
                             if let Some(file) = incoming.take() {
@@ -693,12 +766,15 @@ async fn handle_client(
                                             let h = v.get("h").and_then(Value::as_f64).unwrap_or(60.0) as f32;
                                             pad.reset(w, h);
                                         }
-                                        "stop" => pad.reset(100.0, 60.0),
+                                        "stop" => {
+                                            pad.reset(100.0, 60.0);
+                                            buttons.release();
+                                        }
                                         _ => {}
                                     }
                                 } else if let Some(btn) = v.get("btn").and_then(Value::as_str) {
                                     let down = v.get("down").and_then(Value::as_bool).unwrap_or(false);
-                                    state.backend.pad_button(btn, down);
+                                    buttons.set(btn, down);
                                 } else if let Some(arr) = v.get("f").and_then(Value::as_array) {
                                     let fingers: Vec<(u64, f32, f32)> = arr
                                         .iter()
@@ -712,7 +788,7 @@ async fn handle_client(
                                             ))
                                         })
                                         .collect();
-                                    pad.update(fingers, state.backend.as_ref());
+                                    pad.update(fingers, Instant::now(), state.backend.as_ref());
                                 }
                             }
                             "kbd" if settings.enabled(Remote) && !state.backend.is_locked() => {
@@ -890,6 +966,104 @@ fn handle_cmd(
             }
         }
         _ => Err(CmdErr::UnknownAction),
+    }
+}
+
+#[cfg(test)]
+mod pad_tests {
+    use super::*;
+    use crate::backend::StubBackend;
+
+    /// One finger, 125 frames a second, `mm` to the right in `ms`.
+    fn slide(mm: f32, ms: u64) -> Vec<String> {
+        let backend = StubBackend::new();
+        let start = Instant::now();
+        let mut pad = PadTracker::default();
+        pad.reset(100.0, 60.0);
+        for t in (0..=ms).step_by(8) {
+            let x = 0.2 + mm / 100.0 * t as f32 / ms as f32;
+            pad.update(
+                vec![(0, x, 0.5)],
+                start + Duration::from_millis(t),
+                &backend,
+            );
+        }
+        pad.update(vec![], start + Duration::from_millis(ms), &backend);
+        let input = std::mem::take(&mut *backend.input.lock().unwrap());
+        input
+    }
+
+    fn moved(input: &[String]) -> f32 {
+        input
+            .iter()
+            .filter_map(|i| {
+                i.strip_prefix("move ")?
+                    .split(' ')
+                    .next()?
+                    .parse::<f32>()
+                    .ok()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn slow_and_fast_movement_reach_the_cursor_in_full() {
+        for (mm, ms) in [(2.0, 1000), (4.0, 1000), (10.0, 1000), (30.0, 400)] {
+            let input = slide(mm, ms);
+            assert!((moved(&input) - mm * PAD_SPEED).abs() <= 1.0, "{mm} mm");
+            assert!(!input.iter().any(|i| i.starts_with("button")));
+        }
+    }
+
+    #[test]
+    fn a_tap_may_tremble_but_a_long_press_is_no_click() {
+        let click = ["button left true", "button left false"];
+        assert_eq!(slide(0.0, 80), click);
+        assert_eq!(slide(0.4, 120), click);
+        assert!(slide(0.0, 600).is_empty());
+    }
+
+    #[test]
+    fn two_fingers_tap_right_and_scroll() {
+        let backend = StubBackend::new();
+        let start = Instant::now();
+        let mut pad = PadTracker::default();
+        pad.reset(100.0, 60.0);
+        pad.update(vec![(0, 0.4, 0.5)], start, &backend);
+        pad.update(vec![(0, 0.4, 0.5), (1, 0.6, 0.5)], start, &backend);
+        pad.update(vec![(1, 0.6, 0.5)], start, &backend);
+        pad.update(vec![], start, &backend);
+        for i in 0..=100 {
+            let y = 0.2 + i as f32 * 0.001;
+            pad.update(vec![(0, 0.4, y), (1, 0.6, y)], start, &backend);
+        }
+        let input = backend.input.lock().unwrap();
+        assert_eq!(input[..2], ["button right true", "button right false"]);
+        let scrolled: f32 = input[2..]
+            .iter()
+            .map(|i| i.strip_prefix("scroll 0 ").unwrap().parse::<f32>().unwrap())
+            .sum();
+        assert!(
+            (scrolled + 6.0 * PAD_SPEED * 2.0).abs() <= 2.0,
+            "{scrolled}"
+        );
+    }
+
+    #[test]
+    fn a_held_button_is_released_with_the_connection() {
+        let backend = Arc::new(StubBackend::new());
+        let mut buttons = PadButtons {
+            backend: backend.clone(),
+            held: Vec::new(),
+        };
+        buttons.set("left", true);
+        buttons.set("right", true);
+        buttons.set("right", false);
+        drop(buttons);
+        assert_eq!(
+            backend.input.lock().unwrap().last().unwrap(),
+            "button left false"
+        );
     }
 }
 
