@@ -14,6 +14,10 @@ use crate::protocol::PhoneNotification;
 use crate::server::ServerState;
 use crate::settings::Feature;
 
+/// Messages waiting for a phone's socket. Dismissing all sends one for each notification.
+const OUTGOING: usize = 2 * MAX_NOTIFICATIONS;
+const MAX_NOTIFICATIONS: usize = 60;
+
 struct Connection {
     quiet: bool,
     number: u64,
@@ -100,7 +104,7 @@ impl Session {
                 };
                 phone.notifications.retain(|x| x.key != n.key);
                 phone.notifications.insert(0, n.clone());
-                phone.notifications.truncate(60);
+                phone.notifications.truncate(MAX_NOTIFICATIONS);
                 self.state
                     .backend
                     .on_phone_notification(tag(&self.id, &n.key), &n);
@@ -111,7 +115,7 @@ impl Session {
                 };
                 let items: Vec<PhoneNotification> = list
                     .iter()
-                    .take(60)
+                    .take(MAX_NOTIFICATIONS)
                     .filter_map(|n| serde_json::from_value(n.clone()).ok())
                     .collect();
                 for old in &phone.notifications {
@@ -197,7 +201,7 @@ impl Devices {
 
     pub fn connect(&self, state: Arc<ServerState>, id: String) -> (Session, mpsc::Receiver<Value>) {
         let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let (outgoing, rx) = mpsc::channel(32);
+        let (outgoing, rx) = mpsc::channel(OUTGOING);
         let mut phones = self.phones.lock().unwrap();
         let phone = phones.entry(id.clone()).or_default();
         if let Some(previous) = phone.connection.replace(Connection {
@@ -305,5 +309,34 @@ impl Devices {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::StubBackend;
+    use crate::identity::{random_hex, Identity};
+
+    #[tokio::test]
+    async fn every_notification_can_be_dismissed_at_once() {
+        let dir = std::env::temp_dir().join(format!("ii-devices-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let state =
+            ServerState::new("PC".into(), 0, identity, Arc::new(StubBackend::new())).unwrap();
+        let (session, mut sent) = state.devices.connect(state.clone(), "phone".into());
+        for i in 0..MAX_NOTIFICATIONS {
+            let n = json!({"key":i.to_string(),"pkg":"a","app":"A","title":"","text":"","time":1});
+            session.update(&json!({"t":"notif","n":n}));
+        }
+        // The window sends them all before the socket gets a turn.
+        for i in 0..MAX_NOTIFICATIONS {
+            assert!(state.devices.dismiss(&state, "phone", &i.to_string()));
+        }
+        for i in 0..MAX_NOTIFICATIONS {
+            assert_eq!(sent.recv().await.unwrap()["key"], i.to_string());
+        }
+        drop(session);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
