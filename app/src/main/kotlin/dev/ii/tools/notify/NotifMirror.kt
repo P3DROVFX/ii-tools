@@ -12,6 +12,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Base64
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.graphics.scale
+import dev.ii.tools.link.HostOs
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.live.LiveExtractor
 import kotlinx.coroutines.CoroutineScope
@@ -395,12 +396,15 @@ object NotifMirror {
     internal fun queueIcon(ctx: Context, pkg: String) {
         val app = ctx.applicationContext
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val missing = LinkHub.onlinePcs("notifs").any { pkg !in prefs.getStringSet(sentKey(it.id), emptySet()).orEmpty() }
+        val missing = iconPcs().any { pkg !in prefs.getStringSet(sentKey(it.id), emptySet()).orEmpty() }
         synchronized(iconsQueued) {
             if (!missing || !iconsQueued.add(pkg)) return
         }
         iconQueue.trySend(pkg)
     }
+
+    /** The PCs that keep app icons: Windows shows its own beside the notification. */
+    private fun iconPcs() = LinkHub.onlinePcs("notifs").filter { it.os != HostOs.WINDOWS }
 
     private fun sentKey(pcId: String) = "$ICONS_SENT:$pcId"
 
@@ -414,7 +418,7 @@ object NotifMirror {
             }.getOrNull() ?: return
             val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             // Every PC that mirrors notifications keeps its own copy.
-            for (pc in LinkHub.onlinePcs("notifs")) {
+            for (pc in iconPcs()) {
                 val key = sentKey(pc.id)
                 if (pkg in prefs.getStringSet(key, emptySet()).orEmpty()) continue
                 val why = LinkHub.upload("$pkg.png", png.size.toLong(), { png.inputStream() }, "appIcon", "", waitForLink = false, toPc = pc.fingerprint) { }

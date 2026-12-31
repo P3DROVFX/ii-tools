@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,6 +65,7 @@ import org.json.JSONObject
 import kotlin.math.abs
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /** A PC volume as the finger holds it: [value] to draw, [change] while dragging, [finish] on release. */
 class LiveVolume(val value: Float, val change: (Float) -> Unit, val finish: () -> Unit)
@@ -134,11 +136,29 @@ fun DeviceSplitButton(
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
+    val shell by LinkHub.shell.collectAsStateWithLifecycle()
     val muted = node.mute
     val colors = ButtonDefaults.buttonColors(
         containerColor = if (muted) cs.errorContainer else container,
         contentColor = if (muted) cs.onErrorContainer else content,
     )
+    if (shell?.canPickAudio == false) {
+        // Nothing to choose from: only the device in use, and its mute.
+        Button(
+            onClick = {
+                haptics.performHapticFeedback(if (muted) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                setMute(node, !muted)
+            },
+            colors = colors,
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            modifier = modifier.height(52.dp),
+        ) {
+            Icon(painterResource(if (muted) mutedIcon else icon), stringResource(R.string.audio_mute), Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(node.name, style = Expressive.title(14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        return
+    }
     SplitButtonLayout(
         leadingButton = {
             SplitButtonDefaults.LeadingButton(
@@ -211,7 +231,10 @@ fun DevicePickerSheet(audio: PcAudio, startOnInput: Boolean, onDismiss: () -> Un
     }
 }
 
-/** One row per device: the default one fills and scallops, the others are plain. */
+/**
+ * One row per device: the default one fills and scallops, the others are plain. A PC that
+ * keeps the choice to itself shows only the default.
+ */
 @Composable
 fun DeviceList(devices: List<AudioNode>, selected: Int, @DrawableRes icon: Int, idle: Color = Layer.field) {
     val cs = MaterialTheme.colorScheme
@@ -219,8 +242,10 @@ fun DeviceList(devices: List<AudioNode>, selected: Int, @DrawableRes icon: Int, 
     var wanted by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(selected) { wanted = null }
     val current = wanted ?: selected
+    val shell by LinkHub.shell.collectAsStateWithLifecycle()
+    val shown = if (shell?.canPickAudio == false) devices.filter { it.id == selected } else devices
     CardGroup {
-        devices.forEach { dev ->
+        shown.forEach { dev ->
             val on = dev.id == current
             Row(
                 Modifier

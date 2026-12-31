@@ -190,6 +190,7 @@
     <string name="clip_empty">A área de transferência está vazia</string>
     <string name="clip_failed">Não deu para falar com o PC</string>
     <string name="clip_off">A área de transferência está desligada no PC (Configurações → ii tools).</string>
+    <string name="clip_text_only">O PC só aceita texto copiado</string>
     <string name="clip_history_title">Histórico do PC</string>
     <string name="clip_history_show">Mostrar histórico do PC</string>
     <string name="clip_history_off">O histórico da área de transferência está desligado no PC (Configurações → ii tools).</string>
@@ -361,6 +362,7 @@
     <string name="touchpad_hint">Um dedo move, um toque clica, dois dedos rolam, três ou quatro fazem os gestos do seu touchpad</string>
     <string name="touchpad_offline">Esperando o PC…</string>
     <string name="touchpad_off">Touchpad e teclado estão desligados nas configurações do ii tools no PC</string>
+    <string name="touchpad_locked">Desbloqueie o PC para usar o touchpad</string>
     <string name="touchpad_err_uinput">O PC não consegue criar um touchpad: o usuário precisa de acesso a /dev/uinput (grupo input). O teclado continua funcionando.</string>
     <string name="perm_files">Acesso a todos os arquivos</string>
     <string name="perm_files_body">Para o gerenciador de arquivos do PC abrir o armazenamento do celular</string>
@@ -514,6 +516,8 @@
     <string name="home_unlock_err_unavailable">Desbloqueio remoto indisponível nesta tela de bloqueio</string>
     <string name="home_unlock_err_failed">Não foi possível desbloquear o PC</string>
     <string name="home_unlock_unsupported">Atualize o shell ii no PC para desbloquear por aqui</string>
+    <string name="home_unlock_windows_title">Desbloqueie no PC</string>
+    <string name="home_unlock_windows_body">O Windows só aceita a senha ou o PIN no próprio PC.</string>
     <string name="home_unlock_bio_action">Desbloquear com biometria</string>
     <string name="home_unlock_bio_save">Salvar para desbloqueio biométrico</string>
     <string name="home_unlock_bio_save_title">Salvar senha do shell</string>
