@@ -14,6 +14,11 @@ try {
     if (!(Test-Path $panel)) { throw 'Missing WinUI app' }
     $process = Start-Process -FilePath $exe -ArgumentList '--background', '--state-dir', "`"$root\state`"" -PassThru
     if (!$process.WaitForInputIdle(15000)) { throw 'The tray did not start' }
+    # Without this key Windows drops the notifications of the portable app.
+    $app = Get-ItemProperty 'HKCU:\Software\Classes\AppUserModelId\dev.ii.tools.windows'
+    if ($app.DisplayName -ne 'ii tools' -or !(Test-Path -LiteralPath $app.IconUri)) {
+        throw 'The app is not registered for notifications'
+    }
     foreach ($launch in 1..2) {
         $other = Start-Process -FilePath $exe -PassThru
         if (!$other.WaitForExit(10000) -or $other.ExitCode) { throw 'The second launch did not forward to the host' }
