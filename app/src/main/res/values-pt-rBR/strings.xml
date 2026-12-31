@@ -1371,6 +1371,7 @@
     <string name="mix_loading_short">Carregando…</string>
     <string name="mix_loading">Carregando transição…</string>
     <string name="mix_load_error">Não foi possível carregar a transição</string>
+    <string name="mix_load_unavailable">Confira a conexão com o PC e tente novamente.</string>
     <string name="mix_save_error">Não deu para salvar a transição</string>
     <string name="mix_save_error_body">Suas edições continuam aqui. Confira a conexão com o PC e salve de novo.</string>
     <string name="mix_save_other_pc">Esta transição é de outro PC. Suas edições continuam aqui: volte para ele e salve de novo.</string>

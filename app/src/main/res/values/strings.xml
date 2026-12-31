@@ -1364,6 +1364,7 @@
     <string name="mix_loading_short">Loading…</string>
     <string name="mix_loading">Loading transition…</string>
     <string name="mix_load_error">Could not load transition</string>
+    <string name="mix_load_unavailable">Check your connection to the PC and try again.</string>
     <string name="mix_save_error">Couldn\'t save the transition</string>
     <string name="mix_save_error_body">Your edits are still here. Check the connection to the PC and save again.</string>
     <string name="mix_save_other_pc">This transition is on another PC. Your edits are still here: go back to that PC and save again.</string>

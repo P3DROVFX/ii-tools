@@ -226,13 +226,33 @@ object PcMix {
     }
 
     /** To the PC the editor was opened on, and to no other that was chosen since. */
-    private fun send(arg: JSONObject) {
-        if (_state.value.pc == LinkHub.selectedKey()) LinkHub.send("pcMix", arg)
+    private fun send(arg: JSONObject): Boolean {
+        val pc = _state.value.pc ?: return false
+        return LinkHub.sendIfSelected(pc, "pcMix", arg)
+    }
+
+    // A socket can stay connected even when the music player stops answering.
+    private val replyTimeout = Runnable { failPending("timeout") }
+
+    private fun request(arg: JSONObject) {
+        main.removeCallbacks(replyTimeout)
+        if (send(arg)) main.postDelayed(replyTimeout, 15_000L) else failPending("offline")
+    }
+
+    private fun failPending(why: String) {
+        main.removeCallbacks(replyTimeout)
+        val st = _state.value
+        if (!st.saving && !st.loading) return
+        _state.value = st.copy(loading = false, saving = false, error = if (st.loading) why else st.error)
+        val callback = onSaveResult
+        onSaveResult = null
+        if (st.saving) callback?.invoke(false, why)
     }
 
     fun catalogJson(): JSONObject? = catalog
 
     fun open(fromId: String, toId: String) {
+        onSaveResult = null
         undoStack.clear()
         redoStack.clear()
         initialDraftJson = ""
@@ -248,7 +268,7 @@ object PcMix {
             fromTrack = rowA?.let { MixTrackInfo(it.id, "", it.title, it.artist, it.art, it.length / 1000f) },
             toTrack = rowB?.let { MixTrackInfo(it.id, "", it.title, it.artist, it.art, it.length / 1000f) },
         )
-        send(
+        request(
             JSONObject()
                 .put("a", "open")
                 .put("fromId", fromId)
@@ -258,6 +278,8 @@ object PcMix {
     }
 
     fun close() {
+        main.removeCallbacks(replyTimeout)
+        onSaveResult = null
         main.removeCallbacks(previewFlush)
         previewUpdatePending = false
         if (_state.value.open) {
@@ -273,8 +295,12 @@ object PcMix {
         main.post {
             val ev = m.optString("event")
             val cur = _state.value
+            if (!cur.open || cur.pc != LinkHub.selectedKey()) return@post
             when (ev) {
                 "data" -> {
+                    if (!cur.loading || m.optString("fromId", cur.fromId) != cur.fromId ||
+                        m.optString("toId", cur.toId) != cur.toId) return@post
+                    main.removeCallbacks(replyTimeout)
                     m.optJSONObject("catalog")?.let { catalog = it }
                     val draftObj = m.optJSONObject("draft")
                     if (draftObj == null) {
@@ -351,6 +377,8 @@ object PcMix {
                     )
                 }
                 "saved" -> {
+                    if (!cur.saving) return@post
+                    main.removeCallbacks(replyTimeout)
                     val ok = m.optBoolean("ok")
                     val err = m.optString("error")
                     _state.value = cur.copy(saving = false, dirty = if (ok) false else cur.dirty)
@@ -367,7 +395,9 @@ object PcMix {
                     schedulePreviewUpdate()
                 }
                 "error" -> {
-                    _state.value = cur.copy(loading = false, saving = false, error = m.optString("code", "error"))
+                    val why = m.optString("code", "error")
+                    if (cur.loading || cur.saving) failPending(why)
+                    else _state.value = cur.copy(error = why)
                 }
             }
         }
@@ -378,14 +408,8 @@ object PcMix {
         main.post {
             val st = _state.value
             if (!st.open) return@post
-            _state.value = st.copy(
-                loading = false,
-                saving = false,
-                error = if (st.loading) "offline" else st.error,
-                preview = MixPreviewState(),
-            )
-            onSaveResult?.invoke(false, "offline")
-            onSaveResult = null
+            _state.value = st.copy(preview = MixPreviewState())
+            failPending("offline")
         }
     }
 
@@ -791,7 +815,7 @@ object PcMix {
         st.saveProblem(LinkHub.selectedKey(), LinkHub.status.value is LinkStatus.Online)?.let { return onDone(false, it) }
         onSaveResult = onDone
         _state.value = st.copy(saving = true)
-        send(
+        request(
             JSONObject()
                 .put("a", "save")
                 .put("fromId", st.fromId)

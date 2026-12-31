@@ -2061,6 +2061,11 @@ object LinkHub {
         sel?.socket?.send(command(nextId.getAndIncrement(), actionId, arg))
     }
 
+    internal fun sendIfSelected(pc: String, actionId: String, arg: JSONObject): Boolean {
+        val link = sel?.takeIf { it.isPc && it.key == pc && it.status.value is LinkStatus.Online } ?: return false
+        return link.socket?.send(command(nextId.getAndIncrement(), actionId, arg)) == true
+    }
+
     private val uploadMutex = Mutex()
 
     /** Where a file for [purpose] goes: answers to the PC that asked, the rest to the controlled PC. */

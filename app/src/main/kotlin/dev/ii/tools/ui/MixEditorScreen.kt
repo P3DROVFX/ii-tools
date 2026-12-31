@@ -239,7 +239,11 @@ fun MixEditorScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(stringResource(R.string.mix_load_error), style = Expressive.title(16.sp), color = cs.onErrorContainer)
-                    Text(st.error, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer.copy(alpha = 0.8f))
+                    val explanation = when (st.error) {
+                        "offline", "timeout" -> stringResource(R.string.mix_load_unavailable)
+                        else -> st.error
+                    }
+                    Text(explanation, style = MaterialTheme.typography.bodySmall, color = cs.onErrorContainer.copy(alpha = 0.8f))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { PcMix.close(); onClose() }) { Text(stringResource(R.string.mix_close)) }
                         TextButton(onClick = { PcMix.open(st.fromId, st.toId) }) { Text(stringResource(R.string.mix_retry)) }
@@ -278,7 +282,7 @@ fun MixEditorScreen(
                 text = {
                     Text(
                         when (why) {
-                            "offline", "" -> stringResource(R.string.mix_save_error_body)
+                            "offline", "timeout", "" -> stringResource(R.string.mix_save_error_body)
                             PcMix.OTHER_PC -> stringResource(R.string.mix_save_other_pc)
                             else -> why
                         },
