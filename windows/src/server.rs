@@ -44,7 +44,8 @@ struct PadTracker {
     prev_fingers: Vec<Finger>,
     /// Where each finger of this gesture went down.
     starts: Vec<Finger>,
-    since: Option<Instant>,
+    since: Option<Duration>,
+    dragging: bool,
     travel_mm: f32,
     /// Movement not sent yet: the system only takes whole steps.
     carry: (f32, f32),
@@ -60,10 +61,13 @@ impl PadTracker {
         };
     }
 
-    fn update(&mut self, fingers: Vec<Finger>, now: Instant, backend: &dyn PlatformBackend) {
+    fn update(&mut self, fingers: Vec<Finger>, now: Duration, backend: &dyn PlatformBackend) {
         if fingers.is_empty() {
-            let quick = self.since.is_some_and(|t| now - t <= TAP_TIME);
-            if quick && self.travel_mm <= TAP_MM {
+            let quick = self
+                .since
+                .and_then(|t| now.checked_sub(t))
+                .is_some_and(|d| d <= TAP_TIME);
+            if !self.dragging && quick && self.travel_mm <= TAP_MM {
                 let btn = if self.max_fingers >= 2 {
                     "right"
                 } else {
@@ -105,7 +109,7 @@ impl PadTracker {
                 self.carry.0 += sum_dx / matched as f32 * self.width_mm * PAD_SPEED;
                 self.carry.1 += sum_dy / matched as f32 * self.height_mm * PAD_SPEED;
             }
-            if self.travel_mm > TAP_MM || now - since > TAP_TIME {
+            if self.dragging || self.travel_mm > TAP_MM || now.saturating_sub(since) > TAP_TIME {
                 let (dx, dy) = (self.carry.0.trunc(), self.carry.1.trunc());
                 self.carry.0 -= dx;
                 self.carry.1 -= dy;
@@ -488,6 +492,7 @@ async fn handle_client(
     let mut clip_history_sub = false;
     let mut incoming: Option<IncomingFile> = None;
     let mut pad = PadTracker::default();
+    let pad_clock = Instant::now();
     let mut buttons = PadButtons {
         backend: state.backend.clone(),
         held: Vec::new(),
@@ -756,6 +761,7 @@ async fn handle_client(
                                 } else if let Some(btn) = v.get("btn").and_then(Value::as_str) {
                                     let down = v.get("down").and_then(Value::as_bool).unwrap_or(false);
                                     buttons.set(btn, down);
+                                    pad.dragging |= pad.since.is_some() && !buttons.held.is_empty();
                                 } else if let Some(arr) = v.get("f").and_then(Value::as_array) {
                                     let fingers: Vec<(u64, f32, f32)> = arr
                                         .iter()
@@ -769,7 +775,11 @@ async fn handle_client(
                                             ))
                                         })
                                         .collect();
-                                    pad.update(fingers, Instant::now(), state.backend.as_ref());
+                                    // Queued frames can arrive together after a long press.
+                                    let time = v["ts"].as_u64().map(Duration::from_millis)
+                                        .unwrap_or_else(|| pad_clock.elapsed());
+                                    pad.dragging |= !buttons.held.is_empty();
+                                    pad.update(fingers, time, state.backend.as_ref());
                                 }
                             }
                             "kbd" if settings.enabled(Remote) && !state.backend.is_locked() => {
@@ -958,7 +968,7 @@ mod pad_tests {
     /// One finger, 125 frames a second, `mm` to the right in `ms`.
     fn slide(mm: f32, ms: u64) -> Vec<String> {
         let backend = StubBackend::new();
-        let start = Instant::now();
+        let start = Duration::ZERO;
         let mut pad = PadTracker::default();
         pad.reset(100.0, 60.0);
         for t in (0..=ms).step_by(8) {
@@ -1020,7 +1030,7 @@ mod pad_tests {
     #[test]
     fn two_fingers_tap_right_and_scroll() {
         let backend = StubBackend::new();
-        let start = Instant::now();
+        let start = Duration::ZERO;
         let mut pad = PadTracker::default();
         pad.reset(100.0, 60.0);
         pad.update(vec![(0, 0.4, 0.5)], start, &backend);
