@@ -32,6 +32,7 @@ import dev.ii.tools.files.FileServer
 import dev.ii.tools.gallery.Gallery
 import dev.ii.tools.media.PcLyrics
 import dev.ii.tools.media.PcMedia
+import dev.ii.tools.media.PcMix
 import dev.ii.tools.media.PcQueue
 import dev.ii.tools.media.PhoneMedia
 import dev.ii.tools.pcactions.PcActions
@@ -135,6 +136,15 @@ data class ShellInfo(
     /** True when the host supports Extend mode (legacy `screen` without mode caps enables both). */
     val canScreenExtend: Boolean
         get() = "screen" in caps && ("screenExtend" in caps || "screenMirror" !in caps)
+
+    /** Windows gives apps no way to choose its default speaker or microphone. */
+    val canPickAudio: Boolean get() = os != HostOs.WINDOWS
+
+    /** The dot is drawn by the ii shell. */
+    val hasLaser: Boolean get() = os != HostOs.WINDOWS
+
+    /** Windows takes no input from an app on its lock screen. */
+    val padWhileLocked: Boolean get() = os != HostOs.WINDOWS
 
     /** Whether [target] is accepted by this host for `share`. */
     fun supportsShareTarget(target: String): Boolean = shareTargets == null || target in shareTargets
@@ -582,6 +592,7 @@ object LinkHub {
         PcMedia.clear()
         PcLyrics.onLinkLost()
         PcQueue.onLinkLost()
+        PcMix.onLinkLost()
         ClipHistory.onLinkLost()
         PcLive.update(app, link?.shown?.get("pcLive")?.optJSONArray("items") ?: org.json.JSONArray())
         link?.shown?.get("pcMedia")?.let { PcMedia.update(app, it) }
@@ -814,6 +825,7 @@ object LinkHub {
         caps.put("launcherIcons")
         Look.caps().forEach { caps.put(it) }
         WallSync.caps(app).forEach { caps.put(it) }
+        PhoneWall.caps(app).forEach { caps.put(it) }
         FileServer.caps(app).forEach { caps.put(it) }
         Gallery.caps(app).forEach { caps.put(it) }
         PhoneUsage.caps(app).forEach { caps.put(it) }
@@ -1551,6 +1563,7 @@ object LinkHub {
             PcMedia.clear()
             PcLyrics.onLinkLost()
             PcQueue.onLinkLost()
+            PcMix.onLinkLost()
             ClipHistory.onLinkLost()
             VoiceAvatars.releaseMemory()
         }
@@ -1856,6 +1869,8 @@ object LinkHub {
                 "notifs" -> NotifMirror.sendAll()
                 "launcherIcons" -> m.optJSONArray("pkgs")?.let { k -> LauncherIcons.want(app, List(k.length()) { k.optString(it) }) }
                 "photos" -> m.optJSONArray("keys")?.let { k -> PhoneData.onPhotosAsked(List(k.length()) { k.optString(it) }) }
+                "phoneWall" -> PhoneWall.onAsked(app, link.key)
+                "phoneWallImage" -> m.optJSONArray("keys")?.let { k -> PhoneWall.onImagesAsked(app, link.key, List(k.length()) { k.optString(it) }) }
                 "phoneUsage" -> PhoneUsage.onGet(app, m.optString("since"))
                 "calendar" -> dev.ii.tools.calendar.PhoneCalendar.onAsked(app, link.key, m)
                 "vitals" -> dev.ii.tools.vitals.Vitals.onGet(app, link.key, m)
@@ -1880,7 +1895,7 @@ object LinkHub {
                 }
             }
             "pcQueue" -> if (selected) PcQueue.update(m)
-            "pcMix" -> if (selected) dev.ii.tools.media.PcMix.onMessage(m)
+            "pcMix" -> if (selected) PcMix.onMessage(m)
             "handoff" -> dev.ii.tools.media.Handoff.onPc(app, m)
             "modeActions" -> if (selected) dev.ii.tools.routines.ModeCatalog.onMessage(app, m)
             "files" -> FileServer.command(app, m)
@@ -2056,6 +2071,11 @@ object LinkHub {
      */
     fun send(actionId: String, arg: Any? = null) {
         sel?.socket?.send(command(nextId.getAndIncrement(), actionId, arg))
+    }
+
+    internal fun sendIfSelected(pc: String, actionId: String, arg: JSONObject): Boolean {
+        val link = sel?.takeIf { it.isPc && it.key == pc && it.status.value is LinkStatus.Online } ?: return false
+        return link.socket?.send(command(nextId.getAndIncrement(), actionId, arg)) == true
     }
 
     private val uploadMutex = Mutex()

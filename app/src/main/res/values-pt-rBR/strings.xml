@@ -190,6 +190,7 @@
     <string name="clip_empty">A área de transferência está vazia</string>
     <string name="clip_failed">Não deu para falar com o PC</string>
     <string name="clip_off">A área de transferência está desligada no PC (Configurações → ii tools).</string>
+    <string name="clip_text_only">O PC só aceita texto copiado</string>
     <string name="clip_history_title">Histórico do PC</string>
     <string name="clip_history_show">Mostrar histórico do PC</string>
     <string name="clip_history_off">O histórico da área de transferência está desligado no PC (Configurações → ii tools).</string>
@@ -361,6 +362,7 @@
     <string name="touchpad_hint">Um dedo move, um toque clica, dois dedos rolam, três ou quatro fazem os gestos do seu touchpad</string>
     <string name="touchpad_offline">Esperando o PC…</string>
     <string name="touchpad_off">Touchpad e teclado estão desligados nas configurações do ii tools no PC</string>
+    <string name="touchpad_locked">Desbloqueie o PC para usar o touchpad</string>
     <string name="touchpad_err_uinput">O PC não consegue criar um touchpad: o usuário precisa de acesso a /dev/uinput (grupo input). O teclado continua funcionando.</string>
     <string name="perm_files">Acesso a todos os arquivos</string>
     <string name="perm_files_body">Para o gerenciador de arquivos do PC abrir o armazenamento do celular</string>
@@ -398,6 +400,8 @@
     <string name="wallsave_saving">Baixando…</string>
     <string name="wallsave_done">Wallpaper salvo em Pictures/ii tools</string>
     <string name="wallsave_failed">Não foi possível salvar o wallpaper</string>
+    <string name="phonewall_title">Mostrar meu wallpaper no PC</string>
+    <string name="phonewall_summary">Os PCs pareados desenham este celular com uma cópia pequena dos wallpapers do início e do bloqueio</string>
     <string name="remote_display">Tela</string>
     <string name="display_brightness">Brilho</string>
     <string name="display_night">Luz noturna</string>
@@ -514,6 +518,8 @@
     <string name="home_unlock_err_unavailable">Desbloqueio remoto indisponível nesta tela de bloqueio</string>
     <string name="home_unlock_err_failed">Não foi possível desbloquear o PC</string>
     <string name="home_unlock_unsupported">Atualize o shell ii no PC para desbloquear por aqui</string>
+    <string name="home_unlock_windows_title">Desbloqueie no PC</string>
+    <string name="home_unlock_windows_body">O Windows só aceita a senha ou o PIN no próprio PC.</string>
     <string name="home_unlock_bio_action">Desbloquear com biometria</string>
     <string name="home_unlock_bio_save">Salvar para desbloqueio biométrico</string>
     <string name="home_unlock_bio_save_title">Salvar senha do shell</string>
@@ -1371,6 +1377,10 @@
     <string name="mix_loading_short">Carregando…</string>
     <string name="mix_loading">Carregando transição…</string>
     <string name="mix_load_error">Não foi possível carregar a transição</string>
+    <string name="mix_load_unavailable">Confira a conexão com o PC e tente novamente.</string>
+    <string name="mix_save_error">Não deu para salvar a transição</string>
+    <string name="mix_save_error_body">Suas edições continuam aqui. Confira a conexão com o PC e salve de novo.</string>
+    <string name="mix_save_other_pc">Esta transição é de outro PC. Suas edições continuam aqui: volte para ele e salve de novo.</string>
     <string name="mix_length_bars">Duração em compassos</string>
     <string name="mix_bars_short">%1$d compassos</string>
     <string name="mix_loop">Loop</string>

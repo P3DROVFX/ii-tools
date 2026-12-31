@@ -13,6 +13,7 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import dev.ii.tools.R
+import dev.ii.tools.link.HostOs
 import dev.ii.tools.link.LinkHub
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +120,8 @@ object ClipSync {
     }
 
     suspend fun sendImage(ctx: Context, uri: Uri, mime: String): String? {
+        // The Windows app takes copied text only.
+        if ((LinkHub.shell.value?.os ?: LinkHub.pc.value?.os) == HostOs.WINDOWS) return "unsupported"
         val resolved = (ctx.contentResolver.getType(uri)
             ?.takeIf { it.startsWith("image/") && it != "image/*" }
             ?: mime).lowercase()
@@ -244,6 +247,7 @@ class ClipActivity : Activity() {
                 null -> R.string.clip_sent
                 "empty" -> R.string.clip_empty
                 "disabled" -> R.string.clip_off
+                "unsupported" -> R.string.clip_text_only
                 else -> R.string.clip_failed
             }
             Toast.makeText(app, message, Toast.LENGTH_SHORT).show()

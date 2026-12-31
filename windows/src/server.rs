@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,44 +13,69 @@ use futures_util::{SinkExt, StreamExt};
 #[cfg(not(windows))]
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
 
 use crate::backend::PlatformBackend;
-use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters};
+use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters, Beacon, ANSWER_WAIT};
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
-use crate::lane::{handle_lane_connection, Completion, LaneRegistry, Upload, MAX_LANE_FILE_BYTES};
+use crate::lane::{
+    handle_lane_connection, Awaited, Completion, LaneRegistry, Upload, MAX_LANE_FILE_BYTES,
+};
 use crate::protocol::{
     audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, ok_msg,
     pc_media_msg, state_msg, CmdErr, HostEvent,
 };
 use crate::screen::{handle_screen_ws, ScreenRegistry};
 
+/// Every phone holds one connection, plus one for the mirror and one per file being sent.
+const MAX_CONNECTIONS: usize = 64;
 const MAX_WS_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Cursor pixels per millimetre of finger travel.
+const PAD_SPEED: f32 = 14.0;
+/// How far and how long a finger may go and still tap. Until it passes one of them the cursor
+/// waits, so it doesn't slip off the target, and then catches up.
+const TAP_MM: f32 = 1.5;
+const TAP_TIME: Duration = Duration::from_millis(300);
+
+type Finger = (u64, f32, f32);
 
 #[derive(Default)]
 struct PadTracker {
     width_mm: f32,
     height_mm: f32,
-    prev_fingers: Vec<(u64, f32, f32)>,
-    moved: bool,
+    prev_fingers: Vec<Finger>,
+    /// Where each finger of this gesture went down.
+    starts: Vec<Finger>,
+    since: Option<Duration>,
+    dragging: bool,
+    travel_mm: f32,
+    /// Movement not sent yet: the system only takes whole steps.
+    carry: (f32, f32),
     max_fingers: usize,
 }
 
 impl PadTracker {
     fn reset(&mut self, w: f32, h: f32) {
-        self.width_mm = w.max(40.0);
-        self.height_mm = h.max(40.0);
-        self.prev_fingers.clear();
-        self.moved = false;
-        self.max_fingers = 0;
+        *self = Self {
+            width_mm: w.max(40.0),
+            height_mm: h.max(40.0),
+            ..Self::default()
+        };
     }
 
-    fn update(&mut self, fingers: Vec<(u64, f32, f32)>, backend: &dyn PlatformBackend) {
+    fn update(&mut self, fingers: Vec<Finger>, now: Duration, backend: &dyn PlatformBackend) {
         if fingers.is_empty() {
-            if !self.moved && self.max_fingers > 0 {
+            let quick = self
+                .since
+                .and_then(|t| now.checked_sub(t))
+                .is_some_and(|d| d <= TAP_TIME);
+            if !self.dragging && quick && self.travel_mm <= TAP_MM {
                 let btn = if self.max_fingers >= 2 {
                     "right"
                 } else {
@@ -57,13 +84,24 @@ impl PadTracker {
                 backend.pad_button(btn, true);
                 backend.pad_button(btn, false);
             }
-            self.prev_fingers.clear();
-            self.moved = false;
-            self.max_fingers = 0;
+            self.reset(self.width_mm, self.height_mm);
             return;
         }
+        let since = *self.since.get_or_insert(now);
         self.max_fingers = self.max_fingers.max(fingers.len());
-        if !self.prev_fingers.is_empty() && fingers.len() == self.prev_fingers.len() {
+        for &(id, x, y) in &fingers {
+            match self.starts.iter().find(|&&(start, _, _)| start == id) {
+                Some(&(_, sx, sy)) => {
+                    let mm = ((x - sx) * self.width_mm).hypot((y - sy) * self.height_mm);
+                    self.travel_mm = self.travel_mm.max(mm);
+                }
+                None => self.starts.push((id, x, y)),
+            }
+        }
+        if fingers.len() != self.prev_fingers.len() {
+            // Pointing and scrolling don't share what is left over.
+            self.carry = (0.0, 0.0);
+        } else {
             let mut sum_dx = 0.0f32;
             let mut sum_dy = 0.0f32;
             let mut matched = 0usize;
@@ -76,19 +114,55 @@ impl PadTracker {
                 }
             }
             if matched > 0 {
-                let dx = (sum_dx / matched as f32) * self.width_mm * 14.0;
-                let dy = (sum_dy / matched as f32) * self.height_mm * 14.0;
-                if dx.abs() > 0.5 || dy.abs() > 0.5 {
-                    self.moved = true;
-                    if fingers.len() == 1 {
-                        backend.pad_move(dx, dy);
-                    } else if fingers.len() == 2 {
-                        backend.pad_scroll(dx * 2.0, -dy * 2.0);
+                self.carry.0 += sum_dx / matched as f32 * self.width_mm * PAD_SPEED;
+                self.carry.1 += sum_dy / matched as f32 * self.height_mm * PAD_SPEED;
+            }
+            if self.dragging || self.travel_mm > TAP_MM || now.saturating_sub(since) > TAP_TIME {
+                let (dx, dy) = (self.carry.0.trunc(), self.carry.1.trunc());
+                self.carry.0 -= dx;
+                self.carry.1 -= dy;
+                if dx != 0.0 || dy != 0.0 {
+                    match fingers.len() {
+                        1 => backend.pad_move(dx, dy),
+                        2 => backend.pad_scroll(dx * 2.0, -dy * 2.0),
+                        _ => {}
                     }
                 }
             }
         }
         self.prev_fingers = fingers;
+    }
+}
+
+/// The on-screen mouse buttons a phone holds. Its release never comes when the link
+/// drops or the permission goes away in the middle of a drag.
+struct PadButtons {
+    backend: Arc<dyn PlatformBackend>,
+    held: Vec<&'static str>,
+}
+
+impl PadButtons {
+    fn set(&mut self, btn: &str, down: bool) {
+        let Some(btn) = ["left", "right", "middle"].into_iter().find(|b| *b == btn) else {
+            return;
+        };
+        self.held.retain(|b| *b != btn);
+        if down {
+            self.held.push(btn);
+        }
+        self.backend.pad_button(btn, down);
+    }
+
+    fn release(&mut self) {
+        for btn in self.held.drain(..) {
+            self.backend.pad_button(btn, false);
+        }
+    }
+}
+
+impl Drop for PadButtons {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -98,6 +172,7 @@ pub struct PairingWindow {
 }
 
 pub struct ServerState {
+    pub beacon: Beacon,
     pub name: String,
     pub port: u16,
     pub identity: Identity,
@@ -111,6 +186,8 @@ pub struct ServerState {
     pub settings: watch::Sender<Settings>,
     pub updates: watch::Sender<()>,
     pub wanted: watch::Sender<bool>,
+    /// Hash of the last copy each phone got or sent, so a reconnect doesn't repeat it.
+    clips: Mutex<HashMap<String, String>>,
     watchers: std::sync::Once,
 }
 
@@ -193,6 +270,16 @@ fn job_queue(
     tx
 }
 
+/// Partial files of transfers that a crash or a power cut left behind.
+fn remove_leftovers(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "part") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 impl ServerState {
     pub fn new(
         name: String,
@@ -200,9 +287,11 @@ impl ServerState {
         identity: Identity,
         backend: Arc<dyn PlatformBackend>,
     ) -> std::io::Result<Arc<Self>> {
+        remove_leftovers(&identity.state_dir.join("incoming"));
         let settings = Settings::load(&identity.state_dir)?;
-        let peers = identity.load_peers();
+        let peers = identity.load_peers()?;
         Ok(Arc::new(Self {
+            beacon: Beacon::load(&identity.state_dir),
             name,
             port,
             identity,
@@ -216,6 +305,7 @@ impl ServerState {
             devices: Devices::default(),
             settings: watch::channel(settings).0,
             updates: watch::channel(()).0,
+            clips: Mutex::default(),
             watchers: std::sync::Once::new(),
         }))
     }
@@ -286,7 +376,9 @@ impl ServerState {
         self.identity.save_peers(&remaining)?;
         *peers = remaining;
         drop(peers);
+        self.clips.lock().unwrap().remove(id);
         self.devices.forget(self, id);
+        self.beacon.addresses.set(id, None);
         self.refresh_listener();
         Ok(())
     }
@@ -311,6 +403,16 @@ impl ServerState {
         }
         self.changed();
         Ok(())
+    }
+
+    /// Whether the phone still needs `text`.
+    fn new_clip(&self, peer: &str, text: &str) -> bool {
+        self.clips.lock().unwrap().get(peer) != Some(&sha256_hex(text))
+    }
+
+    /// Notes that the phone has the copy with this hash.
+    fn has_clip(&self, peer: &str, hash: String) {
+        self.clips.lock().unwrap().insert(peer.to_string(), hash);
     }
 
     fn authenticate(&self, first: &Value) -> std::io::Result<(Option<String>, Value)> {
@@ -397,12 +499,27 @@ pub async fn run_server_on(
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let acceptor = TlsAcceptor::from(state.identity.tls_config.clone());
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
 
     loop {
-        let (stream, addr) = listener.accept().await?;
+        // One connection that fails to open says nothing about the next.
+        let (stream, addr) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                eprintln!("[server] accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        // Input, answers and mirrored frames are small writes that Nagle would hold back.
+        let _ = stream.set_nodelay(true);
         let acceptor = acceptor.clone();
         let state = state.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let mut peek = [0u8; 1];
             let Ok(Ok(1)) =
                 tokio::time::timeout(Duration::from_secs(10), stream.peek(&mut peek)).await
@@ -426,11 +543,29 @@ pub async fn run_server_on(
     }
 }
 
+/// Sends a copy and right behind it a ping with its hash, which this returns: a write also
+/// succeeds on a connection that is already dead, but only a phone that read the copy answers.
+async fn send_clip<S>(
+    ws: &mut WebSocketStream<S>,
+    text: &str,
+) -> Result<String, tokio_tungstenite::tungstenite::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let hash = sha256_hex(text);
+    ws.send(Message::Text(clip_text_msg(text).to_string().into()))
+        .await?;
+    ws.send(Message::Ping(hash.clone().into_bytes().into()))
+        .await?;
+    Ok(hash)
+}
+
 async fn handle_client(
     stream: TcpStream,
     acceptor: TlsAcceptor,
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let addr = stream.peer_addr().ok().map(|a| a.ip());
     let handshake = Duration::from_secs(10);
     let tls_stream = tokio::time::timeout(handshake, acceptor.accept(stream)).await??;
     let mut req_path = String::new();
@@ -469,8 +604,13 @@ async fn handle_client(
     state
         .watchers
         .call_once(|| state.backend.start_watchers(state.events.clone()));
+    if addr.is_some() {
+        state.beacon.addresses.set(&authed_peer_id, addr);
+    }
     let (session, mut commands) = state.devices.connect(state.clone(), authed_peer_id.clone());
     let mut changes = state.settings.subscribe();
+    let mut checks = state.beacon.check.subscribe();
+    let mut answer_by: Option<tokio::time::Instant> = None;
     let mut rx = state.events.subscribe();
     ws.send(Message::Text(reply.to_string().into())).await?;
 
@@ -495,8 +635,19 @@ async fn handle_client(
         .await?;
     }
 
+    // Hash of the last copy sent, until the phone answers that it has it.
+    let mut clip_sent: Option<String> = None;
+    if settings.enabled(Clipboard) && !state.backend.is_locked() {
+        // What was copied while this phone was away.
+        let copied = state.backend.clipboard_text();
+        if let Some(text) = copied.filter(|t| state.new_clip(&authed_peer_id, t)) {
+            clip_sent = Some(send_clip(&mut ws, &text).await?);
+        }
+    }
+
     let mut ping_interval = tokio::time::interval(Duration::from_secs(60));
     ping_interval.tick().await;
+    let mut lost = false;
 
     let (replies, mut results) = mpsc::channel::<Completion>(32);
     let audio_jobs = job_queue(&state, &replies);
@@ -504,10 +655,19 @@ async fn handle_client(
     let share_jobs = job_queue(&state, &replies);
 
     let mut quiet = false;
+    // The latest copy while the phone's screen is off.
+    let mut held_clip: Option<String> = None;
     let mut clip_history_sub = false;
     let mut incoming: Option<IncomingFile> = None;
     let mut pad = PadTracker::default();
+    let pad_clock = Instant::now();
+    let mut buttons = PadButtons {
+        backend: state.backend.clone(),
+        held: Vec::new(),
+    };
     let (mut lane_done_tx, mut lane_done_rx) = tokio::sync::mpsc::channel::<Completion>(8);
+    // Files on a lane that the phone still waits to hear about.
+    let mut lane_files: Vec<Awaited> = Vec::new();
 
     loop {
         tokio::select! {
@@ -519,12 +679,16 @@ async fn handle_client(
             }
             _ = changes.changed() => {
                 let old = std::mem::replace(&mut settings, changes.borrow_and_update().clone());
+                held_clip = held_clip.filter(|_| settings.enabled(Clipboard));
                 if !settings.enabled(Clipboard) { clip_history_sub = false; }
-                if !settings.enabled(Remote) { pad.reset(100.0, 60.0); }
+                if !settings.enabled(Remote) {
+                    pad.reset(100.0, 60.0);
+                    buttons.release();
+                }
                 if !settings.enabled(Sharing) {
                     (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
-                    if let Some(file) = incoming.take() {
-                        ws.send(Message::Text(err_msg(file.upload.id, CmdErr::Disabled).to_string().into())).await?;
+                    for id in lane_files.drain(..).filter(Awaited::open).map(|f| f.id).chain(incoming.take().map(|f| f.upload.id)) {
+                        ws.send(Message::Text(err_msg(id, CmdErr::Disabled).to_string().into())).await?;
                     }
                 }
                 let hello = settings.hello(&state.name, &local_ipv4_addrs(), &wake);
@@ -549,6 +713,7 @@ async fn handle_client(
                 ws.send(Message::Text(reply.to_string().into())).await?;
             }
             Some((id, res)) = lane_done_rx.recv() => {
+                lane_files.retain(|f| f.id != id);
                 let reply = match res {
                     Ok(()) => ok_msg(id),
                     Err(e) => err_msg(id, e),
@@ -560,20 +725,35 @@ async fn handle_client(
                     break;
                 }
             }
+            _ = checks.changed() => {
+                answer_by = Some(tokio::time::Instant::now() + ANSWER_WAIT);
+                if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    lost = true;
+                    break;
+                }
+            }
             ev = rx.recv() => {
                 let Ok(ev) = ev else { continue };
                 match ev {
                     HostEvent::LockChanged(locked) => {
+                        // The lock screen takes no input: let go once the desktop is back.
+                        if !locked { buttons.release(); }
                         if locked {
                             (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
-                            if let Some(file) = incoming.take() {
-                                ws.send(Message::Text(err_msg(file.upload.id, CmdErr::Locked).to_string().into())).await?;
+                            for id in lane_files.drain(..).filter(Awaited::open).map(|f| f.id).chain(incoming.take().map(|f| f.upload.id)) {
+                                ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await?;
                             }
                             state.screens.stop(None, true);
                             state.changed();
                         }
                         if !quiet {
                             let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
+                            // The phone may have woken while the desktop was still locked.
+                            if !locked && settings.enabled(Clipboard) && !state.backend.is_locked() {
+                                if let Some(text) = held_clip.take() {
+                                    clip_sent = send_clip(&mut ws, &text).await.ok();
+                                }
+                            }
                         }
                     }
                     HostEvent::AudioChanged(audio) if settings.enabled(Audio) => {
@@ -586,8 +766,11 @@ async fn handle_client(
                         let _ = ws.send(Message::Text(pc_media_msg(media.as_ref()).to_string().into())).await;
                     }
                     HostEvent::ClipboardText(text) if settings.enabled(Clipboard) && !state.backend.is_locked() => {
-                        if !quiet {
-                            let _ = ws.send(Message::Text(clip_text_msg(&text).to_string().into())).await;
+                        if quiet {
+                            held_clip = Some(text);
+                        } else {
+                            held_clip = None;
+                            clip_sent = send_clip(&mut ws, &text).await.ok();
                         }
                     }
                     HostEvent::ClipboardHistoryChanged if settings.enabled(Clipboard) && clip_history_sub && !state.backend.is_locked() => {
@@ -598,6 +781,7 @@ async fn handle_client(
             }
             frame = ws.next() => {
                 let Some(frame) = frame else { break };
+                answer_by = None;
                 match frame? {
                     Message::Binary(bytes) => {
                         let Some(mut f) = incoming.take() else { continue };
@@ -631,7 +815,11 @@ async fn handle_client(
                                 quiet = v.get("on").and_then(Value::as_bool).unwrap_or(false);
                                 session.set_quiet(quiet);
                                 if was_quiet && !quiet {
-                                    let _ = ws.send(Message::Text(state_msg(state.backend.is_locked()).to_string().into())).await;
+                                    let locked = state.backend.is_locked();
+                                    let _ = ws.send(Message::Text(state_msg(locked).to_string().into())).await;
+                                    if let Some(text) = held_clip.take_if(|_| !locked) {
+                                        clip_sent = send_clip(&mut ws, &text).await.ok();
+                                    }
                                     if !settings.enabled(Audio) { continue; }
                                     if let Some(audio) = state.backend.audio_state() {
                                         let _ = ws.send(Message::Text(audio_msg(&audio).to_string().into())).await;
@@ -654,6 +842,8 @@ async fn handle_client(
                                     ws.send(Message::Text(err_msg(id, code).to_string().into())).await?;
                                     continue;
                                 }
+                                // The same file again: it comes on the link, the lane couldn't be had.
+                                lane_files.retain(|f| f.id != id && f.open());
                                 let want_lane = v.get("lane").and_then(Value::as_bool).unwrap_or(false);
                                 if state.backend.is_locked() {
                                     let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
@@ -677,7 +867,10 @@ async fn handle_client(
                                 };
                                 if want_lane {
                                     let reply = match state.lanes.arm_upload(upload, lane_done_tx.clone()) {
-                                        Some(token) => json!({"t":"lane","id":id,"token":token}),
+                                        Some((token, file)) => {
+                                            lane_files.push(file);
+                                            json!({"t":"lane","id":id,"token":token})
+                                        }
                                         None => err_msg(id, CmdErr::Write),
                                     };
                                     ws.send(Message::Text(reply.to_string().into())).await?;
@@ -750,6 +943,12 @@ async fn handle_client(
                                     continue;
                                 }
                                 let res = handle_cmd(state.backend.as_ref(), action, arg);
+                                if let (Ok(()), "clip", Some(text)) = (res, action, arg.and_then(|a| a["text"].as_str())) {
+                                    // The phone's own copy doesn't go back to it.
+                                    state.has_clip(&authed_peer_id, sha256_hex(text));
+                                    held_clip = None;
+                                    clip_sent = None;
+                                }
                                 let reply = match res {
                                     Ok(()) => ok_msg(id),
                                     Err(e) => err_msg(id, e),
@@ -772,12 +971,16 @@ async fn handle_client(
                                             let h = v.get("h").and_then(Value::as_f64).unwrap_or(60.0) as f32;
                                             pad.reset(w, h);
                                         }
-                                        "stop" => pad.reset(100.0, 60.0),
+                                        "stop" => {
+                                            pad.reset(100.0, 60.0);
+                                            buttons.release();
+                                        }
                                         _ => {}
                                     }
                                 } else if let Some(btn) = v.get("btn").and_then(Value::as_str) {
                                     let down = v.get("down").and_then(Value::as_bool).unwrap_or(false);
-                                    state.backend.pad_button(btn, down);
+                                    buttons.set(btn, down);
+                                    pad.dragging |= pad.since.is_some() && !buttons.held.is_empty();
                                 } else if let Some(arr) = v.get("f").and_then(Value::as_array) {
                                     let fingers: Vec<(u64, f32, f32)> = arr
                                         .iter()
@@ -791,7 +994,11 @@ async fn handle_client(
                                             ))
                                         })
                                         .collect();
-                                    pad.update(fingers, state.backend.as_ref());
+                                    // Queued frames can arrive together after a long press.
+                                    let time = v["ts"].as_u64().map(Duration::from_millis)
+                                        .unwrap_or_else(|| pad_clock.elapsed());
+                                    pad.dragging |= !buttons.held.is_empty();
+                                    pad.update(fingers, time, state.backend.as_ref());
                                 }
                             }
                             "kbd" if settings.enabled(Remote) && !state.backend.is_locked() => {
@@ -879,13 +1086,26 @@ async fn handle_client(
                     Message::Ping(p) => {
                         let _ = ws.send(Message::Pong(p)).await;
                     }
+                    Message::Pong(hash) => {
+                        if let Some(hash) = clip_sent.take_if(|sent| sent.as_bytes() == &hash[..]) {
+                            state.has_clip(&authed_peer_id, hash);
+                        }
+                    }
                     Message::Close(_) => break,
                     _ => {}
                 }
             }
+            _ = async { tokio::time::sleep_until(answer_by.unwrap()).await }, if answer_by.is_some() => {
+                lost = true;
+                break;
+            }
         }
     }
 
+    drop(session);
+    if lost {
+        state.beacon.lost.notify_one();
+    }
     Ok(())
 }
 
@@ -973,6 +1193,117 @@ fn handle_cmd(
 }
 
 #[cfg(test)]
+mod pad_tests {
+    use super::*;
+    use crate::backend::StubBackend;
+
+    /// One finger, 125 frames a second, `mm` to the right in `ms`.
+    fn slide(mm: f32, ms: u64) -> Vec<String> {
+        let backend = StubBackend::new();
+        let start = Duration::ZERO;
+        let mut pad = PadTracker::default();
+        pad.reset(100.0, 60.0);
+        for t in (0..=ms).step_by(8) {
+            let x = 0.2 + mm / 100.0 * t as f32 / ms as f32;
+            pad.update(
+                vec![(0, x, 0.5)],
+                start + Duration::from_millis(t),
+                &backend,
+            );
+        }
+        pad.update(vec![], start + Duration::from_millis(ms), &backend);
+        let input = std::mem::take(&mut *backend.input.lock().unwrap());
+        input
+    }
+
+    fn moved(input: &[String]) -> f32 {
+        input
+            .iter()
+            .filter_map(|i| {
+                i.strip_prefix("move ")?
+                    .split(' ')
+                    .next()?
+                    .parse::<f32>()
+                    .ok()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn slow_and_fast_movement_reach_the_cursor_in_full() {
+        for (mm, ms) in [(2.0, 1000), (4.0, 1000), (10.0, 1000), (30.0, 400)] {
+            let input = slide(mm, ms);
+            assert!((moved(&input) - mm * PAD_SPEED).abs() <= 1.0, "{mm} mm");
+            assert!(!input.iter().any(|i| i.starts_with("button")));
+        }
+    }
+
+    #[test]
+    fn a_tap_may_tremble_but_a_long_press_is_no_click() {
+        let click = ["button left true", "button left false"];
+        assert_eq!(slide(0.0, 80), click);
+        assert_eq!(slide(0.4, 120), click);
+        assert!(slide(0.0, 600).is_empty());
+    }
+
+    #[test]
+    fn a_short_slide_clicks_or_moves_but_never_both() {
+        let click = ["button left true", "button left false"];
+        for mm in [0.6, 1.0, 1.4] {
+            assert_eq!(slide(mm, 120), click, "{mm} mm");
+        }
+        for (mm, ms) in [(1.8, 120), (1.0, 600)] {
+            let input = slide(mm, ms);
+            assert!((moved(&input) - mm * PAD_SPEED).abs() <= 1.0, "{mm} mm");
+            assert!(!input.iter().any(|i| i.starts_with("button")));
+        }
+    }
+
+    #[test]
+    fn two_fingers_tap_right_and_scroll() {
+        let backend = StubBackend::new();
+        let start = Duration::ZERO;
+        let mut pad = PadTracker::default();
+        pad.reset(100.0, 60.0);
+        pad.update(vec![(0, 0.4, 0.5)], start, &backend);
+        pad.update(vec![(0, 0.4, 0.5), (1, 0.6, 0.5)], start, &backend);
+        pad.update(vec![(1, 0.6, 0.5)], start, &backend);
+        pad.update(vec![], start, &backend);
+        for i in 0..=100 {
+            let y = 0.2 + i as f32 * 0.001;
+            pad.update(vec![(0, 0.4, y), (1, 0.6, y)], start, &backend);
+        }
+        let input = backend.input.lock().unwrap();
+        assert_eq!(input[..2], ["button right true", "button right false"]);
+        let scrolled: f32 = input[2..]
+            .iter()
+            .map(|i| i.strip_prefix("scroll 0 ").unwrap().parse::<f32>().unwrap())
+            .sum();
+        assert!(
+            (scrolled + 6.0 * PAD_SPEED * 2.0).abs() <= 2.0,
+            "{scrolled}"
+        );
+    }
+
+    #[test]
+    fn a_held_button_is_released_with_the_connection() {
+        let backend = Arc::new(StubBackend::new());
+        let mut buttons = PadButtons {
+            backend: backend.clone(),
+            held: Vec::new(),
+        };
+        buttons.set("left", true);
+        buttons.set("right", true);
+        buttons.set("right", false);
+        drop(buttons);
+        assert_eq!(
+            backend.input.lock().unwrap().last().unwrap(),
+            "button left false"
+        );
+    }
+}
+
+#[cfg(test)]
 mod e2e_tests {
     use super::*;
     use crate::backend::StubBackend;
@@ -1031,6 +1362,93 @@ mod e2e_tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_phone_that_went_away_hears_that_the_pc_is_back() {
+        let dir = std::env::temp_dir().join(format!("ii-win-back-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let fp = identity.fingerprint.clone();
+        let connector = tls_connector(&fp);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_port = listener.local_addr().unwrap().port();
+        // Both phones listen for the PC on the link's port, at their own address.
+        let phones = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = phones.local_addr().unwrap().port();
+        let state =
+            ServerState::new("PC".into(), port, identity, Arc::new(StubBackend::new())).unwrap();
+        let server = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let _ = run_server_on(listener, state).await;
+            }
+        });
+        let mut sockets = Vec::new();
+        let mut ids = Vec::new();
+        for name in ["Asleep", "Awake"] {
+            let uri = state.open_pairing();
+            let secret = uri.split("&s=").nth(1).unwrap().split('&').next().unwrap();
+            let tcp = TcpStream::connect(("127.0.0.1", tcp_port)).await.unwrap();
+            let host = ServerName::try_from("localhost").unwrap();
+            let tls = connector.connect(host, tcp).await.unwrap();
+            let url = format!("wss://127.0.0.1:{tcp_port}/iilink/1");
+            let (mut ws, _) = tokio_tungstenite::client_async(url, tls).await.unwrap();
+            let pair = json!({"t":"pair","secret":secret,"name":name});
+            ws.send(Message::Text(pair.to_string().into()))
+                .await
+                .unwrap();
+            ids.push(next_json(&mut ws).await["id"].as_str().unwrap().to_string());
+            sockets.push(ws);
+        }
+        // Reading is what answers the PC's pings.
+        let mut awake = sockets.pop().unwrap();
+        let reader = tokio::spawn(async move { while awake.next().await.is_some() {} });
+
+        let sender = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+                crate::discovery::announce(&sock, &state).await
+            }
+        });
+        let mut buf = [0u8; 512];
+        let quiet =
+            tokio::time::timeout(Duration::from_millis(500), phones.recv_from(&mut buf)).await;
+        assert!(quiet.is_err(), "both phones are connected");
+
+        state.beacon.check.send_replace(());
+        let (n, _) = tokio::time::timeout(Duration::from_secs(10), phones.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let text = std::str::from_utf8(&buf[..n]).unwrap();
+        let hello: Value = serde_json::from_str(text.strip_prefix("iilink!").unwrap()).unwrap();
+        assert_eq!((&hello["fp"], &hello["port"]), (&json!(fp), &json!(port)));
+        assert!(!state.devices.connected(&ids[0]));
+        assert!(state.devices.connected(&ids[1]));
+
+        // Another network with the same addresses: only the system's word tells it apart.
+        while phones.try_recv_from(&mut buf).is_ok() {}
+        let mut asked = state.beacon.check.subscribe();
+        state.beacon.moved.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            asked.changed().await.unwrap();
+            phones.recv_from(&mut buf).await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(state.devices.connected(&ids[1]));
+
+        // The address is there for the next start, and goes with the phone.
+        let saved = || fs::read_to_string(dir.join("addresses.json")).unwrap();
+        assert!(saved().contains(&ids[0]));
+        state.unpair(&ids[0]).unwrap();
+        assert!(!saved().contains(&ids[0]));
+
+        for task in [server, reader, sender] {
+            task.abort();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn tls_connector(fp: &str) -> TlsConnector {
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -1053,6 +1471,103 @@ mod e2e_tests {
                 return serde_json::from_str(&txt).expect("valid json");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn copies_wait_for_the_screen_and_for_a_reconnect() {
+        let dir = std::env::temp_dir().join(format!("ii-win-clip-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let connector = tls_connector(&identity.fingerprint);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let backend = Arc::new(StubBackend::new());
+        let state = ServerState::new("PC".into(), port, identity, backend.clone()).unwrap();
+        let uri = state.open_pairing();
+        let secret = uri.split("&s=").nth(1).unwrap().split('&').next().unwrap();
+        let server = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let _ = run_server_on(listener, state).await;
+            }
+        });
+        let connect = |first: Value| {
+            let connector = connector.clone();
+            async move {
+                let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let name = ServerName::try_from("localhost").unwrap();
+                let tls = connector.connect(name, tcp).await.unwrap();
+                let url = format!("wss://127.0.0.1:{port}/iilink/1");
+                let (mut ws, _) = tokio_tungstenite::client_async(url, tls).await.unwrap();
+                ws.send(Message::Text(first.to_string().into()))
+                    .await
+                    .unwrap();
+                let welcome = next_json(&mut ws).await;
+                for t in ["hello", "state", "audio", "pcMedia"] {
+                    assert_eq!(next_json(&mut ws).await["t"], t);
+                }
+                (ws, welcome)
+            }
+        };
+        macro_rules! ask {
+            ($ws:expr, $msg:tt) => {
+                $ws.send(Message::Text(json!($msg).to_string().into()))
+                    .await
+                    .unwrap()
+            };
+        }
+        // The answer to a ping shows that nothing else came before it.
+        macro_rules! nothing_else {
+            ($ws:expr) => {
+                ask!($ws, {"t":"ping","id":1});
+                assert_eq!(next_json(&mut $ws).await["t"], "pong");
+            };
+        }
+        let copy = |text: &str| {
+            *backend.copied.lock().unwrap() = Some(text.to_string());
+            let _ = state.events.send(HostEvent::ClipboardText(text.into()));
+        };
+
+        let (mut ws, paired) = connect(json!({"t":"pair","secret":secret,"name":"Phone"})).await;
+        ask!(ws, {"t":"quiet","on":true});
+        nothing_else!(ws);
+        copy("one");
+        copy("two");
+        nothing_else!(ws);
+        ask!(ws, {"t":"quiet","on":false});
+        assert_eq!(next_json(&mut ws).await["t"], "state");
+        assert_eq!(next_json(&mut ws).await["text"], "two");
+        assert_eq!(next_json(&mut ws).await["t"], "audio");
+        nothing_else!(ws);
+
+        // Only a copy the phone hasn't had comes with a new connection.
+        let auth = json!({"t":"auth","id":paired["id"],"token":paired["token"]});
+        let (mut ws, _) = connect(auth.clone()).await;
+        nothing_else!(ws);
+        copy("three");
+        assert_eq!(next_json(&mut ws).await["text"], "three");
+        nothing_else!(ws);
+        *backend.copied.lock().unwrap() = Some("away".into());
+        let (mut ws, _) = connect(auth.clone()).await;
+        assert_eq!(next_json(&mut ws).await["text"], "away");
+
+        // What went out on a connection that was already dead comes again.
+        nothing_else!(ws);
+        copy("lost");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(ws);
+        let (mut ws, _) = connect(auth.clone()).await;
+        let again = tokio::time::timeout(Duration::from_secs(5), next_json(&mut ws)).await;
+        assert_eq!(again.unwrap()["text"], "lost");
+
+        // Nor does the phone get its own text back.
+        ask!(ws, {"t":"cmd","id":7,"a":"clip","arg":{"text":"mine"}});
+        assert_eq!(next_json(&mut ws).await["t"], "ok");
+        *backend.copied.lock().unwrap() = Some("mine".into());
+        let (mut ws, _) = connect(auth).await;
+        nothing_else!(ws);
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1257,6 +1772,50 @@ mod e2e_tests {
         assert_eq!(notif_act["a"], "dismiss");
         assert_eq!(notif_act["key"], "k1");
 
+        // 5a. A lane that couldn't be opened: the same file comes on the link instead.
+        let mut header = json!({"t":"file","id":44,"name":"fallback.bin","size":4,"purpose":"share","target":"downloads","lane":true});
+        ws.send(Message::Text(header.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut ws).await["t"], "lane");
+        header["lane"] = json!(false);
+        ws.send(Message::Text(header.to_string().into()))
+            .await
+            .unwrap();
+        ws.send(Message::Binary(b"file".to_vec().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut ws).await, json!({"t":"ok","id":44}));
+
+        // 5b. Turning sharing off in the middle of a file tells the phone at once.
+        ws.send(Message::Text(
+            json!({"t":"file","id":43,"name":"big.bin","size":1000,"purpose":"share","target":"downloads","lane":true})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let lane_offer = next_json(&mut ws).await;
+        hex::decode_to_slice(lane_offer["token"].as_str().unwrap(), &mut lane_tok).unwrap();
+        let mut lane_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        lane_tcp.write_all(b"IIL1").await.unwrap();
+        let mut lane_tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), lane_tcp)
+            .await
+            .unwrap();
+        lane_tls.write_all(&lane_tok).await.unwrap();
+        lane_tls.write_all(b"half").await.unwrap();
+        lane_tls.flush().await.unwrap();
+        state.set_feature(Sharing, false).unwrap();
+        let cut = next_json(&mut ws).await;
+        assert_eq!(
+            (&cut["t"], &cut["id"], &cut["code"]),
+            (&json!("err"), &json!(43), &json!("disabled"))
+        );
+        assert_eq!(next_json(&mut ws).await["t"], "hello");
+        lane_tls.read_exact(&mut ack_byte).await.unwrap();
+        assert_eq!(ack_byte[0], 1);
+
         // 6. Test Lock + locked command rejection.
         ws.send(Message::Text(
             json!({"t":"cmd","id":9,"a":"lock"}).to_string().into(),
@@ -1301,5 +1860,55 @@ mod e2e_tests {
 
         srv_task.abort();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn extra_connections_are_dropped_and_the_server_goes_on() {
+        let dir = std::env::temp_dir().join(format!("ii-win-slots-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let connector = tls_connector(&identity.fingerprint);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state =
+            ServerState::new("PC".into(), port, identity, Arc::new(StubBackend::new())).unwrap();
+        let server = tokio::spawn(async move {
+            let _ = run_server_on(listener, state).await;
+        });
+
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        let mut extra = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(5), extra.read(&mut [0u8; 1])).await;
+        assert!(matches!(read, Ok(Ok(0) | Err(_))));
+
+        drop(idle);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        connector.connect(name, tcp).await.unwrap();
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod incoming_tests {
+    use super::*;
+    use crate::backend::StubBackend;
+    use crate::identity::random_hex;
+
+    #[test]
+    fn a_new_start_removes_cut_transfers() {
+        let dir = std::env::temp_dir().join(format!("ii-win-parts-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let incoming = dir.join("incoming");
+        fs::create_dir_all(&incoming).unwrap();
+        fs::write(incoming.join("old.part"), "half").unwrap();
+        ServerState::new("PC".into(), 0, identity, Arc::new(StubBackend::new())).unwrap();
+        assert_eq!(fs::read_dir(&incoming).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

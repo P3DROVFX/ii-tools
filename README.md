@@ -515,6 +515,11 @@ The full contract is the shell's `scripts/iiLink/PROTOCOL.md`.
   home, lock or both there, so the system, its colour palette and other apps all see the
   change. From the background a notification opens it; *Apply the PC's wallpaper* on the
   Wallpaper screen opens it again.
+- **The phone's wallpaper on the PC (off by default):** with *Show my wallpaper on the PC*
+  on, the shell draws the phone with its own home and lock wallpapers. A paired PC that asks
+  gets a small copy (a JPEG of at most 1440 px in height), once per wallpaper. Android 13 and
+  newer let an app read the wallpaper only with *All files access*; a live wallpaper has no
+  image to send.
 - **Screen time and clipboard history:** the phone's screen time (usage access) appears in the
   PC's usage app (*PC / Phone / All*) and bedtime record, on by default once usage access is
   allowed; the PC's clipboard history can be browsed on the phone to pull an old copy.

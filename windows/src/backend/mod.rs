@@ -43,6 +43,10 @@ pub trait PlatformBackend: Send + Sync {
 
     // -- Clipboard & History --
     fn set_clipboard_text(&self, text: &str) -> Result<(), CmdErr>;
+    /// What is on the clipboard now, unless it is locked away or marked as private.
+    fn clipboard_text(&self) -> Option<String> {
+        None
+    }
     fn clipboard_history(&self, _offset: usize, _limit: usize) -> (usize, Vec<ClipHistoryItem>) {
         (0, Vec::new())
     }

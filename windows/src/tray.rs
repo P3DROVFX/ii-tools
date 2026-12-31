@@ -103,6 +103,7 @@ pub fn instance(
         )?);
         if GetLastError() != ERROR_ALREADY_EXISTS {
             let _ = SetCurrentProcessExplicitAppUserModelID(w!("dev.ii.tools.windows"));
+            register_app();
             return Ok(Some(mutex));
         }
         if background && !pair {
@@ -124,6 +125,34 @@ pub fn instance(
         "O ii tools já está iniciando.",
     )
     .into())
+}
+
+/// Windows only shows notifications of an app it knows. `setup.iss` writes the same
+/// two values, and the portable app has nothing else to do it.
+fn register_app() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let logo = exe.with_file_name("ui").join("logo.png");
+    for (name, value) in [
+        (w!("DisplayName"), "ii tools".to_string()),
+        (w!("IconUri"), logo.display().to_string()),
+    ] {
+        let value = wide(&value);
+        let result = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Classes\\AppUserModelId\\dev.ii.tools.windows"),
+                name,
+                REG_SZ.0,
+                Some(value.as_ptr().cast()),
+                (value.len() * 2) as u32,
+            )
+        };
+        if result.is_err() {
+            eprintln!("[notifications] cannot register the app: {result:?}");
+        }
+    }
 }
 
 pub fn startup() -> bool {

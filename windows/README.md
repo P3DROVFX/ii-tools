@@ -38,7 +38,8 @@ Fechar a janela encerra o processo da interface e mantém o host Rust na bandeja
 Clique no ícone ou abra o programa de novo para voltar. No menu do botão direito
 ficam o pareamento, os mesmos oito controles da janela, **Iniciar com o Windows**
 e **Sair do ii tools**. A inicialização automática começa com a janela fechada.
-Antes de atualizar, saia pelo menu da bandeja.
+O instalador fecha o app para atualizar. No pacote portátil, saia antes pelo menu da
+bandeja.
 
 | Controle | O que permite |
 | --- | --- |
@@ -50,6 +51,10 @@ Antes de atualizar, saia pelo menu da bandeja.
 | Controle remoto | Touchpad, teclado, apresentação, bloqueio do PC e entrada no espelhamento. |
 | Espelhamento de tela | Transmitir a tela principal para o Android. |
 | Controles de energia | Desligar, reiniciar e usar Wake-on-LAN quando disponível. |
+
+Duas vezes por dia, o app pergunta ao GitHub se há versão nova para Windows. Quando
+há, mostra uma notificação e um aviso na janela, que abrem a página de download. Nada
+é baixado ou instalado sozinho. Para desligar a consulta, use **Configurações**.
 
 As permissões valem para todos os celulares deste PC. Os dados de pareamento e
 as preferências ficam em `%LOCALAPPDATA%\ii-tools`. A pasta inclui a chave privada

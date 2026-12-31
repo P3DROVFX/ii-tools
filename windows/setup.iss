@@ -17,7 +17,6 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
-AppMutex=Local\dev.ii.tools.windows
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
@@ -46,3 +45,38 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 
 [Run]
 Filename: "{app}\ii-tools-windows.exe"; Description: "{cm:LaunchProgram,ii tools}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ Closes the app in the notification area, installed or portable, before its files change. }
+function StopApp(const Exe: String): Boolean;
+var
+  Code, Wait: Integer;
+begin
+  Result := not CheckForMutexes('Local\dev.ii.tools.windows');
+  if Result or not Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Exit;
+  for Wait := 1 to 50 do
+  begin
+    Result := not CheckForMutexes('Local\dev.ii.tools.windows');
+    if Result then
+      Exit;
+    Sleep(200);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not CheckForMutexes('Local\dev.ii.tools.windows') then
+    Exit;
+  ExtractTemporaryFile('ii-tools-windows.exe');
+  if not StopApp(ExpandConstant('{tmp}\ii-tools-windows.exe')) then
+    Result := FmtMessage(SetupMessage(msgSetupAppRunningError), ['ii tools']);
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := StopApp(ExpandConstant('{app}\ii-tools-windows.exe'));
+  if not Result then
+    SuppressibleMsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['ii tools']), mbError, MB_OK, IDOK);
+end;

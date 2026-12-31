@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Immutable
 import dev.ii.tools.link.LinkHub
+import dev.ii.tools.link.LinkStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,6 +70,8 @@ data class MixPreviewState(
 @Immutable
 data class MixEditorState(
     val open: Boolean = false,
+    /** Fingerprint of the PC whose transition this is. */
+    val pc: String? = null,
     val loading: Boolean = false,
     val saving: Boolean = false,
     val error: String = "",
@@ -105,6 +108,13 @@ data class MixEditorState(
     val bpmCardDeck: String = "",
     val revision: Int = 0,
 ) {
+    /** Why the edits cannot be saved now, null if they can: only [pc] knows these tracks. */
+    fun saveProblem(selected: String?, online: Boolean): String? = when {
+        pc != selected -> PcMix.OTHER_PC
+        !online -> "offline"
+        else -> null
+    }
+
     val draft: JSONObject? get() = if (draftJson.isEmpty()) null else runCatching { JSONObject(draftJson) }.getOrNull()
 
     val baseBpmA: Float get() = analysisA?.bpm ?: 120f
@@ -194,6 +204,8 @@ data class MixEditorState(
  * Keeps all editing responsive locally on the phone while streaming live preview updates to the PC.
  */
 object PcMix {
+    const val OTHER_PC = "other_pc"
+
     private val main = Handler(Looper.getMainLooper())
     private val _state = MutableStateFlow(MixEditorState())
     val state: StateFlow<MixEditorState> = _state.asStateFlow()
@@ -209,13 +221,38 @@ object PcMix {
         val st = _state.value
         val d = st.draft ?: return@Runnable
         if (st.preview.playing || st.preview.busy) {
-            LinkHub.send("pcMix", JSONObject().put("a", "preview").put("action", "update").put("draft", d))
+            send(JSONObject().put("a", "preview").put("action", "update").put("draft", d))
         }
+    }
+
+    /** To the PC the editor was opened on, and to no other that was chosen since. */
+    private fun send(arg: JSONObject): Boolean {
+        val pc = _state.value.pc ?: return false
+        return LinkHub.sendIfSelected(pc, "pcMix", arg)
+    }
+
+    // A socket can stay connected even when the music player stops answering.
+    private val replyTimeout = Runnable { failPending("timeout") }
+
+    private fun request(arg: JSONObject) {
+        main.removeCallbacks(replyTimeout)
+        if (send(arg)) main.postDelayed(replyTimeout, 15_000L) else failPending("offline")
+    }
+
+    private fun failPending(why: String) {
+        main.removeCallbacks(replyTimeout)
+        val st = _state.value
+        if (!st.saving && !st.loading) return
+        _state.value = st.copy(loading = false, saving = false, error = if (st.loading) why else st.error)
+        val callback = onSaveResult
+        onSaveResult = null
+        if (st.saving) callback?.invoke(false, why)
     }
 
     fun catalogJson(): JSONObject? = catalog
 
     fun open(fromId: String, toId: String) {
+        onSaveResult = null
         undoStack.clear()
         redoStack.clear()
         initialDraftJson = ""
@@ -224,14 +261,14 @@ object PcMix {
         val rowB = queue?.items?.firstOrNull { it.id == toId }
         _state.value = MixEditorState(
             open = true,
+            pc = LinkHub.selectedKey(),
             loading = true,
             fromId = fromId,
             toId = toId,
             fromTrack = rowA?.let { MixTrackInfo(it.id, "", it.title, it.artist, it.art, it.length / 1000f) },
             toTrack = rowB?.let { MixTrackInfo(it.id, "", it.title, it.artist, it.art, it.length / 1000f) },
         )
-        LinkHub.send(
-            "pcMix",
+        request(
             JSONObject()
                 .put("a", "open")
                 .put("fromId", fromId)
@@ -241,10 +278,12 @@ object PcMix {
     }
 
     fun close() {
+        main.removeCallbacks(replyTimeout)
+        onSaveResult = null
         main.removeCallbacks(previewFlush)
         previewUpdatePending = false
         if (_state.value.open) {
-            LinkHub.send("pcMix", JSONObject().put("a", "close"))
+            send(JSONObject().put("a", "close"))
         }
         undoStack.clear()
         redoStack.clear()
@@ -256,8 +295,12 @@ object PcMix {
         main.post {
             val ev = m.optString("event")
             val cur = _state.value
+            if (!cur.open || cur.pc != LinkHub.selectedKey()) return@post
             when (ev) {
                 "data" -> {
+                    if (!cur.loading || m.optString("fromId", cur.fromId) != cur.fromId ||
+                        m.optString("toId", cur.toId) != cur.toId) return@post
+                    main.removeCallbacks(replyTimeout)
                     m.optJSONObject("catalog")?.let { catalog = it }
                     val draftObj = m.optJSONObject("draft")
                     if (draftObj == null) {
@@ -334,6 +377,8 @@ object PcMix {
                     )
                 }
                 "saved" -> {
+                    if (!cur.saving) return@post
+                    main.removeCallbacks(replyTimeout)
                     val ok = m.optBoolean("ok")
                     val err = m.optString("error")
                     _state.value = cur.copy(saving = false, dirty = if (ok) false else cur.dirty)
@@ -350,21 +395,21 @@ object PcMix {
                     schedulePreviewUpdate()
                 }
                 "error" -> {
-                    _state.value = cur.copy(loading = false, saving = false, error = m.optString("code", "error"))
+                    val why = m.optString("code", "error")
+                    if (cur.loading || cur.saving) failPending(why)
+                    else _state.value = cur.copy(error = why)
                 }
             }
         }
     }
 
+    /** Nothing asked of the PC gets its answer any more. The edits stay, to save once it is back. */
     internal fun onLinkLost() {
         main.post {
-            if (_state.value.open) {
-                _state.value = _state.value.copy(
-                    loading = false,
-                    saving = false,
-                    preview = MixPreviewState(),
-                )
-            }
+            val st = _state.value
+            if (!st.open) return@post
+            _state.value = st.copy(preview = MixPreviewState())
+            failPending("offline")
         }
     }
 
@@ -509,6 +554,13 @@ object PcMix {
             } else if (wasOff) {
                 catalog?.optJSONObject("patches")?.optJSONObject("fade")?.let { copyInto(d, it) }
                 d.put("bars", clamped).put("mode", "custom").put("preset_name", "custom").put("presetName", "custom").put("bypass", false)
+                // A was playing to its end: step back so the whole overlap has sound.
+                val latest = max(0f, st.durA - clamped * 4f * st.beatSecA)
+                if (st.outCueSec > latest) {
+                    val beat = st.analysisA?.beats?.lastOrNull { it <= latest && latest - it <= st.beatSecA }
+                    val cue = (beat ?: latest).toDouble()
+                    d.put("out_start_sec", cue).put("outCueSec", cue)
+                }
             }
         }
         setRange(1, max(1, clamped))
@@ -570,7 +622,7 @@ object PcMix {
     fun resetToAuto() {
         val st = _state.value
         if (st.fromId.isEmpty() || st.toId.isEmpty()) return
-        LinkHub.send("pcMix", JSONObject().put("a", "auto").put("fromId", st.fromId).put("toId", st.toId))
+        send(JSONObject().put("a", "auto").put("fromId", st.fromId).put("toId", st.toId))
     }
 
     fun applySubpreset(kind: String, name: String) {
@@ -721,19 +773,19 @@ object PcMix {
         val st = _state.value
         val id = if (deck == "A") st.fromId else st.toId
         if (id.isEmpty()) return
-        LinkHub.send("pcMix", JSONObject().put("a", "bpm").put("deck", deck).put("id", id).put("bpm", bpm.toDouble()))
+        send(JSONObject().put("a", "bpm").put("deck", deck).put("id", id).put("bpm", bpm.toDouble()))
     }
 
     fun togglePreview() {
         val st = _state.value
         val d = st.draft ?: return
+        if (st.pc != LinkHub.selectedKey()) return
         if (st.preview.playing || st.preview.busy) {
-            LinkHub.send("pcMix", JSONObject().put("a", "preview").put("action", "stop"))
+            send(JSONObject().put("a", "preview").put("action", "stop"))
             _state.value = st.copy(preview = MixPreviewState())
         } else {
             _state.value = st.copy(preview = st.preview.copy(busy = true))
-            LinkHub.send(
-                "pcMix",
+            send(
                 JSONObject()
                     .put("a", "preview")
                     .put("action", "start")
@@ -747,8 +799,7 @@ object PcMix {
     fun seekPreview(timeline: Float, immediate: Boolean = true) {
         val st = _state.value
         if (!st.preview.playing) return
-        LinkHub.send(
-            "pcMix",
+        send(
             JSONObject()
                 .put("a", "preview")
                 .put("action", "seek")
@@ -761,10 +812,10 @@ object PcMix {
         val st = _state.value
         val d = st.draft ?: return
         if (st.saving) return
+        st.saveProblem(LinkHub.selectedKey(), LinkHub.status.value is LinkStatus.Online)?.let { return onDone(false, it) }
         onSaveResult = onDone
         _state.value = st.copy(saving = true)
-        LinkHub.send(
-            "pcMix",
+        request(
             JSONObject()
                 .put("a", "save")
                 .put("fromId", st.fromId)

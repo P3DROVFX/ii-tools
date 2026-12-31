@@ -158,6 +158,7 @@ fun WallpaperScreen(shared: Uri?, onBack: () -> Unit, onDone: () -> Unit) {
                             onClick = { if (!saving) dev.ii.tools.link.WallSync.requestSave() },
                         )
                     }
+                    PhoneWallRow()
                 }
             }
             return@ToolScaffold

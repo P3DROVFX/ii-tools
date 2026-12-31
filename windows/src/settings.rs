@@ -1,11 +1,12 @@
 //! The tray, window and protocol all use the same set of permissions.
 use std::collections::BTreeSet;
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::protocol::{hello_msg, ShellAction, WakeAdapter};
+use crate::store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,18 +68,39 @@ impl Feature {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Settings {
     disabled: BTreeSet<Feature>,
 }
 
 impl Settings {
     pub fn load(dir: &Path) -> io::Result<Self> {
-        match fs::read(dir.join("settings.json")) {
-            Ok(data) => Ok(serde_json::from_slice(&data)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e),
+        let path = dir.join("settings.json");
+        if let Some(saved) = store::load(&path, Self::parse)? {
+            return Ok(saved);
         }
+        // A damaged file must never grant a paired phone more permissions.
+        if path.try_exists()? || dir.join("settings.json.bak").try_exists()? {
+            return Ok(Self {
+                disabled: Feature::ALL.into_iter().collect(),
+            });
+        }
+        Ok(Self::default())
+    }
+
+    /// Skips a feature this version doesn't know, saved by a newer one.
+    fn parse(data: &[u8]) -> Option<Self> {
+        let saved: Value = serde_json::from_slice(data).ok()?;
+        let disabled = saved["disabled"].as_array()?;
+        if disabled.iter().any(|f| !f.is_string()) {
+            return None;
+        }
+        Some(Self {
+            disabled: disabled
+                .iter()
+                .filter_map(|f| Feature::deserialize(f).ok())
+                .collect(),
+        })
     }
 
     pub fn enabled(&self, feature: Feature) -> bool {
@@ -92,9 +114,10 @@ impl Settings {
         } else {
             self.disabled.insert(feature);
         }
-        let tmp = dir.join("settings.json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(tmp, dir.join("settings.json"))
+        store::save(
+            &dir.join("settings.json"),
+            &serde_json::to_vec_pretty(self)?,
+        )
     }
 
     pub fn allows_command(&self, action: &str) -> bool {
@@ -139,5 +162,33 @@ impl Settings {
             addrs,
             if self.enabled(Power) { wake } else { &[] },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::random_hex;
+    use std::fs;
+
+    #[test]
+    fn damaged_settings_never_keep_the_app_from_starting() {
+        let dir = std::env::temp_dir().join(format!("ii-settings-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        fs::write(&path, "").unwrap();
+        let recovered = Settings::load(&dir).unwrap();
+        assert!(Feature::ALL.iter().all(|&f| !recovered.enabled(f)));
+
+        fs::write(&path, r#"{"disabled":["gallery","power"]}"#).unwrap();
+        let mut settings = Settings::load(&dir).unwrap();
+        assert!(!settings.enabled(Power) && settings.enabled(Mirror));
+
+        // The copy keeps what was turned off when the file is damaged later.
+        settings.set(&dir, Mirror, false).unwrap();
+        fs::write(&path, [0u8; 64]).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap(), settings);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

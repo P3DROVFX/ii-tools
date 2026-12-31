@@ -11,10 +11,13 @@ mod protocol;
 mod screen;
 mod server;
 mod settings;
+mod store;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod ui;
+#[cfg(any(windows, test))]
+mod update;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -141,7 +144,7 @@ async fn serve_while_needed(state: Arc<ServerState>) -> Result<(), Box<dyn std::
         tokio::select! {
             res = run_server(state.clone()) => res?,
             _ = async {
-                discovery::run_discovery(state.port, state.identity.fingerprint.clone(), state.name.clone()).await;
+                discovery::run_discovery(state.clone()).await;
                 // Failed UDP bind needn't prevent direct connections to the QR addresses.
                 std::future::pending::<()>().await;
             } => unreachable!(),

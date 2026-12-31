@@ -191,6 +191,7 @@
     <string name="clip_empty">The clipboard is empty</string>
     <string name="clip_failed">Couldn\'t reach the PC</string>
     <string name="clip_off">The clipboard is switched off on the PC (Settings → ii tools).</string>
+    <string name="clip_text_only">The PC only takes copied text</string>
     <string name="clip_history_title">PC history</string>
     <string name="clip_history_show">Show PC clipboard history</string>
     <string name="clip_history_off">PC clipboard history is switched off on the PC (Settings → ii tools).</string>
@@ -362,6 +363,7 @@
     <string name="touchpad_hint">One finger moves, a tap clicks, two fingers scroll, three or four swipe like your touchpad</string>
     <string name="touchpad_offline">Waiting for the PC…</string>
     <string name="touchpad_off">Touchpad and keyboard are off in the PC\'s ii tools settings</string>
+    <string name="touchpad_locked">Unlock the PC to use the touchpad</string>
     <string name="touchpad_err_uinput">The PC cannot create a touchpad: its user needs write access to /dev/uinput (the input group). The keyboard still works.</string>
     <string name="perm_files">All files access</string>
     <string name="perm_files_body">So the PC\'s file manager can open the phone\'s storage</string>
@@ -399,6 +401,8 @@
     <string name="wallsave_saving">Downloading…</string>
     <string name="wallsave_done">Wallpaper saved to Pictures/ii tools</string>
     <string name="wallsave_failed">Could not save the wallpaper</string>
+    <string name="phonewall_title">Show my wallpaper on the PC</string>
+    <string name="phonewall_summary">Paired PCs draw this phone with a small copy of its home and lock wallpapers</string>
     <string name="remote_display">Display</string>
     <string name="display_brightness">Brightness</string>
     <string name="display_night">Night light</string>
@@ -511,6 +515,8 @@
     <string name="home_unlock_err_unavailable">Remote unlock is unavailable on this lock screen</string>
     <string name="home_unlock_err_failed">Could not unlock the PC</string>
     <string name="home_unlock_unsupported">Update the ii shell on your PC to unlock from here</string>
+    <string name="home_unlock_windows_title">Unlock it on the PC</string>
+    <string name="home_unlock_windows_body">Windows only takes the password or PIN on the PC itself.</string>
     <string name="home_unlock_bio_action">Unlock with biometrics</string>
     <string name="home_unlock_bio_save">Save for biometric unlock</string>
     <string name="home_unlock_bio_save_title">Save shell password</string>
@@ -1364,6 +1370,10 @@
     <string name="mix_loading_short">Loading…</string>
     <string name="mix_loading">Loading transition…</string>
     <string name="mix_load_error">Could not load transition</string>
+    <string name="mix_load_unavailable">Check your connection to the PC and try again.</string>
+    <string name="mix_save_error">Couldn\'t save the transition</string>
+    <string name="mix_save_error_body">Your edits are still here. Check the connection to the PC and save again.</string>
+    <string name="mix_save_other_pc">This transition is on another PC. Your edits are still here: go back to that PC and save again.</string>
     <string name="mix_length_bars">Length in bars</string>
     <string name="mix_bars_short">%1$d bars</string>
     <string name="mix_loop">Loop</string>
