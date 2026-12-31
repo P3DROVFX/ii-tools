@@ -46,7 +46,8 @@ impl Worker {
     }
 
     /// Runs `job` and waits for it up to `limit`. After a job that took longer, the next
-    /// ones fail at once instead of piling up, until it ends.
+    /// ones fail at once instead of piling up, until it ends. A job still in the queue at the
+    /// limit never runs; one that already started can't be taken back from the other program.
     pub fn run<T: Send + 'static>(
         &self,
         limit: Duration,
@@ -56,12 +57,18 @@ impl Worker {
             return None;
         }
         let (done, result) = mpsc::sync_channel(1);
+        // Whoever sets it first decides: the thread that starts the job, or the end of the wait.
+        let decided = Arc::new(AtomicBool::new(false));
+        let start = decided.clone();
         self.post(move || {
-            let _ = done.send(job());
+            if !start.swap(true, Ordering::AcqRel) {
+                let _ = done.send(job());
+            }
         });
         let value = off_link(|| result.recv_timeout(limit).ok());
         if value.is_none() {
             eprintln!("[{}] no answer in {limit:?}", self.name);
+            decided.store(true, Ordering::Release);
             self.stuck.store(true, Ordering::Release);
             let stuck = self.stuck.clone();
             self.post(move || stuck.store(false, Ordering::Release));
@@ -115,5 +122,26 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the worker didn't come back");
+    }
+
+    #[test]
+    fn a_job_that_ran_out_of_time_in_the_queue_never_runs() {
+        let worker = Worker::new("player", || ());
+        let (unfreeze, frozen) = mpsc::channel::<()>();
+        worker.post(move || {
+            let _ = frozen.recv();
+        });
+        let ran = Arc::new(AtomicBool::new(false));
+        let late = ran.clone();
+        let limit = Duration::from_millis(100);
+        assert!(worker
+            .run(limit, move || late.store(true, Ordering::Release))
+            .is_none());
+
+        unfreeze.send(()).unwrap();
+        let (done, last) = mpsc::channel();
+        worker.post(move || done.send(()).unwrap());
+        last.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!ran.load(Ordering::Acquire));
     }
 }
