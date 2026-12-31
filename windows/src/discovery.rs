@@ -18,6 +18,8 @@ pub struct Beacon {
     pub check: watch::Sender<()>,
     /// A connection had no answer to that.
     pub lost: Notify,
+    /// An address of this PC came or went.
+    pub moved: Arc<Notify>,
     pub addresses: Addresses,
 }
 
@@ -26,6 +28,7 @@ impl Beacon {
         Self {
             check: watch::channel(()).0,
             lost: Notify::new(),
+            moved: Arc::default(),
             addresses: Addresses::load(dir),
         }
     }
@@ -151,6 +154,8 @@ pub async fn run_discovery(state: Arc<ServerState>) {
         }
     };
     let _ = sock.set_broadcast(true);
+    #[cfg(windows)]
+    let _watch = addresses::watch(state.beacon.moved.clone());
     tokio::join!(answer(&sock, &state), announce(&sock, &state));
 }
 
@@ -179,7 +184,8 @@ async fn answer(sock: &UdpSocket, state: &ServerState) {
 /// Seconds after a start, a resume or a network change. The network may still be
 /// settling, so there are a few tries, as in the Linux helper (PROTOCOL.md, "Discovery").
 const BURST: [u64; 5] = [0, 3, 10, 30, 90];
-/// How often to look for a resume or another network once the burst is over.
+/// How often to look for a resume or another network once the burst is over. Windows also
+/// tells when an address comes or goes: two networks can give this PC the very same one.
 const TICK: Duration = Duration::from_secs(15);
 /// A wait that took this much longer by the wall clock means that the PC slept.
 const SLEPT: Duration = Duration::from_secs(10);
@@ -189,7 +195,7 @@ const SLEPT: Duration = Duration::from_secs(10);
 pub async fn announce(sock: &UdpSocket, state: &ServerState) {
     let mut started = Instant::now();
     let mut next = 0;
-    let mut network = broadcast_addrs();
+    let mut network = lan_addrs();
     loop {
         let wait = match BURST.get(next) {
             Some(&at) => (started + Duration::from_secs(at))
@@ -198,14 +204,15 @@ pub async fn announce(sock: &UdpSocket, state: &ServerState) {
             None => TICK,
         };
         let wall = SystemTime::now();
-        let lost = tokio::select! {
-            _ = tokio::time::sleep(wait) => false,
-            _ = state.beacon.lost.notified() => true,
+        let (lost, moved) = tokio::select! {
+            _ = tokio::time::sleep(wait) => (false, false),
+            _ = state.beacon.lost.notified() => (true, false),
+            _ = state.beacon.moved.notified() => (false, true),
         };
         let resumed = wall.elapsed().unwrap_or_default() > wait + SLEPT;
-        let current = broadcast_addrs();
-        let left = network.iter().any(|addr| !current.contains(addr));
-        let changed = network != current;
+        let current = lan_addrs();
+        let left = moved || network.iter().any(|addr| !current.contains(addr));
+        let changed = moved || network != current;
         network = current;
         if resumed || left {
             // The sockets may be dead without the host having noticed.
@@ -228,7 +235,7 @@ pub async fn announce(sock: &UdpSocket, state: &ServerState) {
     }
 }
 
-async fn tell_phones(sock: &UdpSocket, state: &ServerState, network: &[Ipv4Addr]) {
+async fn tell_phones(sock: &UdpSocket, state: &ServerState, network: &[(Ipv4Addr, Ipv4Addr)]) {
     let away: Vec<Option<IpAddr>> = {
         let peers = state.peers.lock().unwrap();
         peers
@@ -244,7 +251,7 @@ async fn tell_phones(sock: &UdpSocket, state: &ServerState, network: &[Ipv4Addr]
     let targets: BTreeSet<IpAddr> = away
         .into_iter()
         .flatten()
-        .chain(network.iter().copied().map(IpAddr::V4))
+        .chain(network.iter().map(|&(_, broadcast)| IpAddr::V4(broadcast)))
         .chain([IpAddr::V4(Ipv4Addr::BROADCAST)])
         .collect();
     let message = format!("iilink!{}", metadata(state));
@@ -255,16 +262,16 @@ async fn tell_phones(sock: &UdpSocket, state: &ServerState, network: &[Ipv4Addr]
     }
 }
 
-/// The broadcast address of each LAN this PC is on.
-fn broadcast_addrs() -> Vec<Ipv4Addr> {
-    let mut addrs: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+/// This PC's address on each LAN, and the LAN's broadcast address.
+fn lan_addrs() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    let mut addrs: Vec<_> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter_map(|iface| match iface.addr {
             if_addrs::IfAddr::V4(v4)
                 if !v4.ip.is_loopback() && !v4.ip.is_link_local() && !v4.ip.is_unspecified() =>
             {
-                Some(broadcast_of(&v4))
+                Some((v4.ip, broadcast_of(&v4)))
             }
             _ => None,
         })
@@ -272,6 +279,77 @@ fn broadcast_addrs() -> Vec<Ipv4Addr> {
     addrs.sort();
     addrs.dedup();
     addrs
+}
+
+#[cfg(windows)]
+mod addresses {
+    use std::ffi::c_void;
+    use std::sync::Arc;
+
+    use tokio::sync::Notify;
+    use windows::Win32::Foundation::{BOOLEAN, HANDLE};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        CancelMibChangeNotify2, MibAddInstance, MibDeleteInstance, NotifyUnicastIpAddressChange,
+        MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
+    };
+    use windows::Win32::Networking::WinSock::AF_INET;
+
+    /// Watches until it is dropped.
+    pub struct Watch {
+        handle: HANDLE,
+        /// What the callback points to.
+        _moved: Arc<Notify>,
+    }
+
+    // The handle is only closed, which any thread may do.
+    unsafe impl Send for Watch {}
+    unsafe impl Sync for Watch {}
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            // Waits for a callback that is running, so none outlives `_moved`.
+            let _ = unsafe { CancelMibChangeNotify2(self.handle) };
+        }
+    }
+
+    /// Notifies `moved` when this PC gets or loses an IPv4 address.
+    pub fn watch(moved: Arc<Notify>) -> Option<Watch> {
+        let mut handle = HANDLE::default();
+        let context = Arc::as_ptr(&moved) as *const c_void;
+        let result = unsafe {
+            NotifyUnicastIpAddressChange(
+                AF_INET,
+                Some(changed),
+                Some(context),
+                BOOLEAN(0),
+                &mut handle,
+            )
+        };
+        if result.is_err() {
+            eprintln!("[discovery] cannot watch the network: {result:?}");
+            return None;
+        }
+        Some(Watch {
+            handle,
+            _moved: moved,
+        })
+    }
+
+    unsafe extern "system" fn changed(
+        context: *const c_void,
+        _row: *const MIB_UNICASTIPADDRESS_ROW,
+        kind: MIB_NOTIFICATION_TYPE,
+    ) {
+        // A renewed lease only changes the address's lifetime.
+        if kind == MibAddInstance || kind == MibDeleteInstance {
+            (*(context as *const Notify)).notify_one();
+        }
+    }
+
+    #[test]
+    fn windows_takes_the_watch() {
+        drop(watch(Arc::default()).unwrap());
+    }
 }
 
 fn broadcast_of(v4: &if_addrs::Ifv4Addr) -> Ipv4Addr {
