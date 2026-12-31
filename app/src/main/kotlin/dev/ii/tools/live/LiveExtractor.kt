@@ -203,14 +203,15 @@ object LiveExtractor {
         var max = x.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
         var indeterminate = x.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
 
-        val rawLines = mutableListOf<String>()
+        val isSamsungOngoing = isSamsungOngoingActivity(n)
+        val isGoogleSports = isSamsungOngoing && isSamsungGoogleSports(sbn)
+        var rawLines = emptyList<String>()
         val rawLogos = mutableListOf<String>()
-        val seen = LinkedHashSet<String>()
 
         fun absorb(rv: RemoteViews?, collectLogos: Boolean = false) {
             if (rv == null) return
             val inf = inflate(ctx, sbn.packageName, rv, collectLogos)
-            for (t in inf.texts) if (seen.add(t)) rawLines += t
+            rawLines = addTexts(rawLines, inf.texts, keepRepeats = isGoogleSports)
             if (collectLogos && rawLogos.isEmpty() && inf.logos.isNotEmpty()) {
                 rawLogos += inf.logos
             }
@@ -221,8 +222,6 @@ object LiveExtractor {
             if (inf.indeterminate && max <= 0) indeterminate = true
         }
 
-        val isSamsungOngoing = isSamsungOngoingActivity(n)
-        val isGoogleSports = isSamsungOngoing && isSamsungGoogleSports(sbn)
         if (isSamsungOngoing) {
             for (key in SAMSUNG_REMOTE_VIEW_KEYS) {
                 val rv = runCatching {
@@ -264,7 +263,7 @@ object LiveExtractor {
             lines += parsedSports.lines
             match = parsedSports.match
         } else {
-            for (t in rawLines) {
+            for (t in rawLines.distinct()) {
                 if (t != title && t != text) lines += t
             }
             if (title.isEmpty() && lines.isNotEmpty()) title = lines.removeAt(0)
@@ -320,7 +319,16 @@ object LiveExtractor {
         )
     }
 
-    private data class SportsFields(
+    /**
+     * [texts] of one more view after [lines], without what an earlier view already said.
+     * [keepRepeats] keeps a text that shows twice in the same view: both sides of a tied score.
+     */
+    internal fun addTexts(lines: List<String>, texts: List<String>, keepRepeats: Boolean): List<String> {
+        val new = texts.filter { it !in lines }
+        return lines + if (keepRepeats) new else new.distinct()
+    }
+
+    internal data class SportsFields(
         val title: String,
         val text: String,
         val critical: String,
@@ -342,7 +350,7 @@ object LiveExtractor {
      * - Upcoming: [time, HOME, league, AWAY, ("Win Probability", p1, p2, p3)?]
      * - Live/Final: [homeScore, matchStatus, awayScore, HOME, league, AWAY, commentary?]
      */
-    private fun parseSamsungSports(league: String, raw: List<String>, logos: List<String>): SportsFields? {
+    internal fun parseSamsungSports(league: String, raw: List<String>, logos: List<String>): SportsFields? {
         if (league.isEmpty() || raw.size < 4) return null
         val leagueIdx = raw.indexOf(league)
         if (leagueIdx < 2 || leagueIdx >= raw.lastIndex) return null
@@ -414,7 +422,7 @@ object LiveExtractor {
     }
 
     private class Inflated {
-        val texts = LinkedHashSet<String>()
+        val texts = ArrayList<String>()
         val logos = ArrayList<String>(2)
         // Segmented steppers draw one bar per step; their sum is the real progress.
         var progress = 0L
@@ -461,7 +469,7 @@ object LiveExtractor {
         when (v) {
             is TextView -> {
                 val s = v.text?.toString()?.trim().orEmpty()
-                if (s.isNotEmpty() && out.texts.size < MAX_LINES) out.texts += s
+                if (s.isNotEmpty() && out.texts.distinct().size < MAX_LINES) out.texts += s
             }
             is ImageView -> {
                 if (collectLogos && out.logos.size < 2) {
