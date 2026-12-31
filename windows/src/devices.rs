@@ -183,6 +183,11 @@ fn tag(id: &str, key: &str) -> String {
 }
 
 impl Devices {
+    pub fn connected(&self, id: &str) -> bool {
+        let phones = self.phones.lock().unwrap();
+        phones.get(id).is_some_and(|p| p.connection.is_some())
+    }
+
     pub fn refresh_watchers(&self, state: &ServerState) {
         let phones = self.phones.lock().unwrap();
         let connected = phones.values().any(|p| p.connection.is_some());

@@ -17,7 +17,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::backend::PlatformBackend;
-use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters};
+use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters, Beacon, ANSWER_WAIT};
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
 use crate::lane::{handle_lane_connection, Completion, LaneRegistry, Upload, MAX_LANE_FILE_BYTES};
 use crate::protocol::{
@@ -98,6 +98,7 @@ pub struct PairingWindow {
 }
 
 pub struct ServerState {
+    pub beacon: Beacon,
     pub name: String,
     pub port: u16,
     pub identity: Identity,
@@ -130,6 +131,7 @@ impl ServerState {
         let settings = Settings::load(&identity.state_dir)?;
         let peers = identity.load_peers();
         Ok(Arc::new(Self {
+            beacon: Beacon::load(&identity.state_dir),
             name,
             port,
             identity,
@@ -214,6 +216,7 @@ impl ServerState {
         *peers = remaining;
         drop(peers);
         self.devices.forget(self, id);
+        self.beacon.addresses.set(id, None);
         self.refresh_listener();
         Ok(())
     }
@@ -355,6 +358,7 @@ async fn handle_client(
     acceptor: TlsAcceptor,
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let addr = stream.peer_addr().ok().map(|a| a.ip());
     let handshake = Duration::from_secs(10);
     let tls_stream = tokio::time::timeout(handshake, acceptor.accept(stream)).await??;
     let mut req_path = String::new();
@@ -393,8 +397,13 @@ async fn handle_client(
     state
         .watchers
         .call_once(|| state.backend.start_watchers(state.events.clone()));
+    if addr.is_some() {
+        state.beacon.addresses.set(&authed_peer_id, addr);
+    }
     let (session, mut commands) = state.devices.connect(state.clone(), authed_peer_id.clone());
     let mut changes = state.settings.subscribe();
+    let mut checks = state.beacon.check.subscribe();
+    let mut answer_by: Option<tokio::time::Instant> = None;
     let mut rx = state.events.subscribe();
     ws.send(Message::Text(reply.to_string().into())).await?;
 
@@ -421,6 +430,7 @@ async fn handle_client(
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(60));
     ping_interval.tick().await;
+    let mut lost = false;
 
     let mut quiet = false;
     let mut clip_history_sub = false;
@@ -472,6 +482,13 @@ async fn handle_client(
                     break;
                 }
             }
+            _ = checks.changed() => {
+                answer_by = Some(tokio::time::Instant::now() + ANSWER_WAIT);
+                if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    lost = true;
+                    break;
+                }
+            }
             ev = rx.recv() => {
                 let Ok(ev) = ev else { continue };
                 match ev {
@@ -510,6 +527,7 @@ async fn handle_client(
             }
             frame = ws.next() => {
                 let Some(frame) = frame else { break };
+                answer_by = None;
                 match frame? {
                     Message::Binary(bytes) => {
                         let Some(mut f) = incoming.take() else { continue };
@@ -787,9 +805,17 @@ async fn handle_client(
                     _ => {}
                 }
             }
+            _ = async { tokio::time::sleep_until(answer_by.unwrap()).await }, if answer_by.is_some() => {
+                lost = true;
+                break;
+            }
         }
     }
 
+    drop(session);
+    if lost {
+        state.beacon.lost.notify_one();
+    }
     Ok(())
 }
 
@@ -933,6 +959,81 @@ mod e2e_tests {
                 SignatureScheme::ED25519,
             ]
         }
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_went_away_hears_that_the_pc_is_back() {
+        let dir = std::env::temp_dir().join(format!("ii-win-back-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let fp = identity.fingerprint.clone();
+        let connector = tls_connector(&fp);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_port = listener.local_addr().unwrap().port();
+        // Both phones listen for the PC on the link's port, at their own address.
+        let phones = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = phones.local_addr().unwrap().port();
+        let state =
+            ServerState::new("PC".into(), port, identity, Arc::new(StubBackend::new())).unwrap();
+        let server = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let _ = run_server_on(listener, state).await;
+            }
+        });
+        let mut sockets = Vec::new();
+        let mut ids = Vec::new();
+        for name in ["Asleep", "Awake"] {
+            let uri = state.open_pairing();
+            let secret = uri.split("&s=").nth(1).unwrap().split('&').next().unwrap();
+            let tcp = TcpStream::connect(("127.0.0.1", tcp_port)).await.unwrap();
+            let host = ServerName::try_from("localhost").unwrap();
+            let tls = connector.connect(host, tcp).await.unwrap();
+            let url = format!("wss://127.0.0.1:{tcp_port}/iilink/1");
+            let (mut ws, _) = tokio_tungstenite::client_async(url, tls).await.unwrap();
+            let pair = json!({"t":"pair","secret":secret,"name":name});
+            ws.send(Message::Text(pair.to_string().into()))
+                .await
+                .unwrap();
+            ids.push(next_json(&mut ws).await["id"].as_str().unwrap().to_string());
+            sockets.push(ws);
+        }
+        // Reading is what answers the PC's pings.
+        let mut awake = sockets.pop().unwrap();
+        let reader = tokio::spawn(async move { while awake.next().await.is_some() {} });
+
+        let sender = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+                crate::discovery::announce(&sock, &state).await
+            }
+        });
+        let mut buf = [0u8; 512];
+        let quiet =
+            tokio::time::timeout(Duration::from_millis(500), phones.recv_from(&mut buf)).await;
+        assert!(quiet.is_err(), "both phones are connected");
+
+        state.beacon.check.send_replace(());
+        let (n, _) = tokio::time::timeout(Duration::from_secs(10), phones.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let text = std::str::from_utf8(&buf[..n]).unwrap();
+        let hello: Value = serde_json::from_str(text.strip_prefix("iilink!").unwrap()).unwrap();
+        assert_eq!((&hello["fp"], &hello["port"]), (&json!(fp), &json!(port)));
+        assert!(!state.devices.connected(&ids[0]));
+        assert!(state.devices.connected(&ids[1]));
+
+        // The address is there for the next start, and goes with the phone.
+        let saved = || fs::read_to_string(dir.join("addresses.json")).unwrap();
+        assert!(saved().contains(&ids[0]));
+        state.unpair(&ids[0]).unwrap();
+        assert!(!saved().contains(&ids[0]));
+
+        for task in [server, reader, sender] {
+            task.abort();
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn tls_connector(fp: &str) -> TlsConnector {
