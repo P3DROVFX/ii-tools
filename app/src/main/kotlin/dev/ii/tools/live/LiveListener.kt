@@ -161,8 +161,12 @@ class LiveListener : NotificationListenerService() {
     private fun shouldRelay(sbn: StatusBarNotification): Boolean {
         val pkg = sbn.packageName
         if (pkg == packageName || pkg.startsWith("org.kde.kdeconnect")) return false
-        if (!LiveExtractor.isOngoing(sbn.notification)) return false
-        return when (LivePrefs.mode(this, pkg)) {
+        if (!LiveExtractor.isLiveCandidate(sbn.notification)) return false
+        val effPkg = LiveExtractor.effectivePackage(sbn)
+        val mode = LivePrefs.mode(this, effPkg).let {
+            if (it == RelayMode.AUTO && effPkg != pkg) LivePrefs.mode(this, pkg) else it
+        }
+        return when (mode) {
             RelayMode.NEVER -> false
             RelayMode.ALWAYS -> true
             RelayMode.AUTO -> LiveExtractor.looksLive(sbn)
@@ -202,8 +206,12 @@ class LiveListener : NotificationListenerService() {
     private fun relay(sbn: StatusBarNotification) {
         try {
             val payload = LiveExtractor.build(this, sbn)
+            if (!payload.hasContent) {
+                if (sbn.key in lastSent) retire(sbn.key)
+                return
+            }
             val viaLink = liveOverLink()
-            val sig = (if (viaLink) VIA_LINK else VIA_RELAY) + payload.toJson(withPosted = false)
+            val sig = (if (viaLink) VIA_LINK else VIA_RELAY) + payload.toJson(withPosted = false, includeMedia = false)
             if (sig == lastSent[sbn.key]) return
             lastSent[sbn.key] = sig
             LiveHub.putRelayed(sbn.key, payload)
@@ -211,14 +219,20 @@ class LiveListener : NotificationListenerService() {
             if (NotifMirror.running.value) LinkHub.notifBurst()
             if (viaLink) {
                 // Over the link the relay copy is not needed, and would be a stale double.
-                LinkHub.sendJson(JSONObject().put("t", "live").put("p", JSONObject(payload.toJson())))
+                LinkHub.sendJson(JSONObject().put("t", "live").put("p", JSONObject(payload.toJson(includeMedia = true))))
+                NotifMirror.queueIcon(this, payload.pkg)
                 nm.cancel(MIRROR_TAG, mirrorId(sbn.key))
+                val logosCount = listOfNotNull(
+                    payload.match?.homeLogo?.takeIf { it.isNotEmpty() },
+                    payload.match?.awayLogo?.takeIf { it.isNotEmpty() },
+                ).size
+                Log.i(TAG, "live(link) ${payload.pkg}: title='${payload.title}' crit='${payload.critical}' text='${payload.text}' logos=$logosCount lines=${payload.lines}")
                 return
             }
 
             val headline = payload.title.ifEmpty { payload.text }
             val encoded = Base64.encodeToString(
-                payload.toJson().toByteArray(Charsets.UTF_8),
+                payload.toJson(includeMedia = false).toByteArray(Charsets.UTF_8),
                 Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING,
             )
             val b = Notification.Builder(this, CHANNEL)
@@ -230,9 +244,9 @@ class LiveListener : NotificationListenerService() {
                 .setCategory(Notification.CATEGORY_STATUS)
                 .setLocalOnly(false)
             sbn.notification.contentIntent?.let(b::setContentIntent)
-            appIcon(sbn.packageName)?.let(b::setLargeIcon)
+            (LiveExtractor.notificationIcon(this, sbn.notification) ?: appIcon(payload.pkg))?.let(b::setLargeIcon)
             nm.notify(MIRROR_TAG, mirrorId(sbn.key), b.build())
-            Log.i(TAG, "relayed ${sbn.packageName}: $headline")
+            Log.i(TAG, "relayed ${payload.pkg}: title='${payload.title}' text='${payload.text}' lines=${payload.lines}")
         } catch (e: Exception) {
             Log.w(TAG, "relay failed for ${sbn.key}", e)
         }
@@ -263,14 +277,17 @@ class LiveListener : NotificationListenerService() {
     private fun publishOngoing() {
         val byPkg = LinkedHashMap<String, OngoingApp>()
         for (sbn in activeOrEmpty()) {
-            if (sbn.packageName == packageName || !LiveExtractor.isOngoing(sbn.notification)) continue
-            if (LiveExtractor.isMedia(sbn.notification)) continue
+            if (sbn.packageName == packageName || !LiveExtractor.isLiveCandidate(sbn.notification)) continue
+            val effPkg = LiveExtractor.effectivePackage(sbn)
             val looksLive = LiveExtractor.looksLive(sbn)
-            val prev = byPkg[sbn.packageName]
+            val prev = byPkg[effPkg]
             if (prev == null || (!prev.looksLive && looksLive)) {
-                byPkg[sbn.packageName] = OngoingApp(
-                    pkg = sbn.packageName,
-                    label = prev?.label ?: LiveExtractor.appLabel(this, sbn.packageName),
+                val label = prev?.label
+                    ?: sbn.notification.extras.getCharSequence("android.ongoingActivityNoti.aodRemoteAppName")?.toString()?.takeIf { it.isNotBlank() }
+                    ?: LiveExtractor.appLabel(this, effPkg)
+                byPkg[effPkg] = OngoingApp(
+                    pkg = effPkg,
+                    label = label,
                     looksLive = looksLive,
                 )
             }

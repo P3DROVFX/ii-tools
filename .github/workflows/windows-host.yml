@@ -1,0 +1,88 @@
+name: Windows host CI
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    # Tags run this workflow through release.yml.
+    branches: ['**']
+    paths: &windows-paths
+      - 'windows/**'
+      - '.github/assets/ii-tools-squircle-512.png'
+      - '.github/workflows/windows-host.yml'
+      - '.github/workflows/release.yml'
+      - 'app/build.gradle.kts'
+      - 'LICENSE'
+  pull_request:
+    paths: *windows-paths
+
+permissions:
+  contents: read
+
+jobs:
+  check-windows:
+    name: Windows x64 app and installer
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Prepare OpenH264 assembly and the installer compiler
+        run: |
+          if (!(Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            if ($LASTEXITCODE) { throw 'Failed to install NASM' }
+            "$env:ProgramFiles\NASM" >> $env:GITHUB_PATH
+          }
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
+              !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw 'Failed to install Inno Setup' }
+          }
+
+      - name: Test link and synthetic video
+        run: |
+          nasm -v
+          cargo test --locked
+
+      - name: Build WinUI 3 window, Rust host and installer
+        run: ./build.ps1 -Installer
+
+      - name: Check that the portable app reopens from the tray
+        run: ./smoke.ps1
+
+      - name: Check that the installer updates and removes a running app
+        run: ./smoke-installer.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ii-tools-windows-x86_64
+          path: windows/target/dist/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  check-linux-stub:
+    name: Test protocol stub (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows
+      - run: cargo test --locked
+        working-directory: windows

@@ -27,6 +27,8 @@ data class DeckKey(
     val icon: String,
     val keys: List<DeckKey> = emptyList(),
     val match: List<String> = emptyList(),
+    val colSpan: Int = 1,
+    val rowSpan: Int = 1,
 ) {
     val key: String get() = "$kind:$ref"
     val isFolder: Boolean get() = kind == "folder"
@@ -101,6 +103,28 @@ object DeckStore {
             if (from !in list.indices || to !in list.indices) return@updateFolder f
             list.add(to, list.removeAt(from))
             f.copy(keys = list)
+        }
+    }
+
+    /** Updates a key's tile footprint ([colSpan] x [rowSpan], each clamped to 1..2). */
+    fun resize(key: DeckKey, colSpan: Int, rowSpan: Int, folderRef: String? = null) {
+        val w = colSpan.coerceIn(1, 2)
+        val h = rowSpan.coerceIn(1, 2)
+        if (folderRef == null) {
+            var changed = false
+            val next = _keys.value.map { k ->
+                if (k.key == key.key && (k.colSpan != w || k.rowSpan != h)) {
+                    changed = true
+                    k.copy(colSpan = w, rowSpan = h)
+                } else k
+            }
+            if (changed) set(next)
+            return
+        }
+        updateFolder(folderRef) { f ->
+            f.copy(keys = f.keys.map { k ->
+                if (k.key == key.key) k.copy(colSpan = w, rowSpan = h) else k
+            })
         }
     }
 
@@ -218,11 +242,16 @@ object DeckStore {
     fun seed(catalog: Map<String, Pair<String, String>>) {
         if (seeded) return
         val first = listOf(
-            "g:mediaPrev", "g:mediaPlayPause", "g:mediaNext", "g:audioMute",
+            "g:mediaPlayPause", "g:mediaPrev", "g:mediaNext", "g:audioMute",
             "g:micMute", "g:regionScreenshot", "g:regionOcr", "g:regionRecord",
             "g:overview", "g:scratchpad", "g:toggleLightDark", "g:lock",
         )
-        set(first.mapNotNull { id -> catalog[id]?.let { (name, icon) -> DeckKey("action", id, name, icon) } })
+        set(first.mapNotNull { id ->
+            catalog[id]?.let { (name, icon) ->
+                val wide = if (id == "g:mediaPlayPause") 2 else 1
+                DeckKey("action", id, name, icon, colSpan = wide)
+            }
+        })
     }
 
     private fun List<String>.clean() = map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
@@ -233,6 +262,8 @@ object DeckStore {
         .put("label", k.label)
         .put("icon", k.icon)
         .apply {
+            if (k.colSpan > 1) put("w", k.colSpan.coerceIn(1, 2))
+            if (k.rowSpan > 1) put("h", k.rowSpan.coerceIn(1, 2))
             if (k.isFolder) {
                 put("keys", JSONArray(k.keys.map(::toJson)))
                 if (k.match.isNotEmpty()) put("match", JSONArray(k.match))
@@ -253,7 +284,9 @@ object DeckStore {
             } else emptyList()
             val icon = o.optString("icon").ifEmpty { if (kind == "folder") "folder" else "" }
             val match = if (kind == "folder") o.optJSONArray("match")?.let { m -> List(m.length()) { m.optString(it) } }.orEmpty() else emptyList()
-            add(DeckKey(kind, o.optString("ref"), o.optString("label"), icon, children, match))
+            val colSpan = o.optInt("w", 1).coerceIn(1, 2)
+            val rowSpan = o.optInt("h", 1).coerceIn(1, 2)
+            add(DeckKey(kind, o.optString("ref"), o.optString("label"), icon, children, match, colSpan, rowSpan))
         }
     }
 }

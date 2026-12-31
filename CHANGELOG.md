@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Windows 11 x64** — Pair from the native ii tools window, see phone notifications,
+  live updates and media, and manage paired devices. The notification area menu controls
+  access to eight integrations and startup at sign-in. Closing the window releases the UI.
+- **Screen mirroring on Windows** — The phone now opens the Wi-Fi video channel using
+  H.264 from the bundled encoder. Windows streams its primary display at up to 1080p
+  and 60 fps. The Android app keeps Linux-only options out of the Windows controls.
+- **Downloads** — Tagged releases include the Windows installer, portable ZIP and
+  SHA-256 checksums alongside both signed Android APKs.
+
 ## 1.7.2
 
 - **ii Music queue on the phone:** the home's media card shows the next song and opens the

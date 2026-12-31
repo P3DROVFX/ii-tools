@@ -124,9 +124,10 @@ def subtitle(name, plain, dim):
     """One line, mixed weights like the shell's: light, bold accent, light, italic."""
     parts = [
         ("The ", face(60, 100, 400), plain, 0.92),
-        ("Android companion", face(60, 125, 720, 100), ACCENT, 1.0),
+        ("companion", face(60, 125, 720, 100), ACCENT, 1.0),
         (" for the ", face(60, 100, 400), plain, 0.92),
         ("ii shell", face(60, 125, 760, 100, -10), plain, 0.55),
+        (", on Android and the web", face(60, 100, 400), plain, 0.92),
     ]
     probe = ImageDraw.Draw(Image.new("L", (1, 1)))
     widths = [probe.textlength(t, font=f) for t, f, _, _ in parts]

@@ -1,9 +1,14 @@
 # Release notes
 
-One file per version, `<version>.md`, named as `versionName` in `app/build.gradle.kts`.
-Commit it with the version bump, then push a tag `v<version>` on that commit
-(`git tag v1.4.0 && git push origin v1.4.0`): `.github/workflows/release.yml` builds the signed
-APK and the banner and publishes the release. Pushes without a tag never release.
+Use one `<version>.md` file per release. Bump `versionName` and `versionCode` in both
+`app/build.gradle.kts` and `wear/build.gradle.kts`. The Windows build reads the phone
+version automatically. Commit the notes with the version bump, then tag that commit
+`v<version>` and push the tag.
+
+The [release workflow](../workflows/release.yml) calls [Windows CI](../workflows/windows-host.yml)
+and verifies its checksums. It publishes both signed APKs, the banner, the Windows x64
+installer, the portable ZIP and their SHA-256 file together. Windows packages are
+unsigned. Branch and pull request builds only upload test artifacts.
 
 Above the first `---`: the banner's words (`tools/make-release-banner.py`), a subtitle and
 short highlights (the chips wrap; about nine fit above the link, so preview it). Below it: the release text, in Markdown. The workflow adds the

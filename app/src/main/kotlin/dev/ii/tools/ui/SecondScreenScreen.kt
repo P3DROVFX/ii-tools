@@ -121,6 +121,7 @@ import dev.ii.tools.R
 import dev.ii.tools.SecondScreenViewActivity
 import dev.ii.tools.input.PcKeySink
 import dev.ii.tools.input.PcKeyboardPrefs
+import dev.ii.tools.link.HostOs
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.link.LinkStatus
 import dev.ii.tools.screen.MirrorGestureAction
@@ -163,7 +164,10 @@ fun SecondScreenScreen(onBack: () -> Unit) {
     val prefs by SecondScreen.prefs(ctx).collectAsStateWithLifecycle()
     val mirrorTabletPrefs by SecondScreen.mirrorTabletPrefs.collectAsStateWithLifecycle()
     val online = status is LinkStatus.Online && shell != null
-    val supported = shell?.caps?.contains("screen") == true
+    val windows = (shell?.os ?: pc?.os) == HostOs.WINDOWS
+    val canExtend = shell?.canScreenExtend == true
+    val canMirror = shell?.canScreenMirror == true
+    val supported = canExtend || canMirror
     val hasWifi = shell?.caps?.contains("screenWifi") == true
     val hasScreenTools = shell?.caps?.contains("screenTools") == true
     val ready = online && supported
@@ -212,6 +216,7 @@ fun SecondScreenScreen(onBack: () -> Unit) {
                     !supported -> stringResource(R.string.second_off)
                     s is ScreenState.Starting -> stringResource(R.string.second_starting)
                     s is ScreenState.Failed -> failure(s.code, hasWifi)
+                    windows -> stringResource(R.string.second_windows_body)
                     else -> stringResource(R.string.second_body)
                 },
             )
@@ -219,21 +224,37 @@ fun SecondScreenScreen(onBack: () -> Unit) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val busy = s is ScreenState.Starting || s is ScreenState.Ready
-                FilledPill(
-                    stringResource(R.string.second_extend),
-                    onClick = { SecondScreen.start(ctx, "extend") },
-                    enabled = ready && !busy,
-                    icon = R.drawable.rounded_add_to_queue,
-                    modifier = Modifier.weight(1f),
-                )
-                DashedPill(
-                    stringResource(R.string.second_mirror),
-                    onClick = { if (ready && !busy) SecondScreen.start(ctx, "mirror") },
-                    icon = R.drawable.rounded_screen_share,
-                    outline = cs.outline,
-                    content = if (ready && !busy) cs.onSurface else cs.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
+                val showExtend = (!online && !windows) || canExtend
+                val showMirror = !online || canMirror
+                if (showExtend) {
+                    FilledPill(
+                        stringResource(R.string.second_extend),
+                        onClick = { SecondScreen.start(ctx, "extend") },
+                        enabled = ready && canExtend && !busy,
+                        icon = R.drawable.rounded_add_to_queue,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (showMirror) {
+                    if (showExtend) {
+                        DashedPill(
+                            stringResource(R.string.second_mirror),
+                            onClick = { if (ready && canMirror && !busy) SecondScreen.start(ctx, "mirror") },
+                            icon = R.drawable.rounded_screen_share,
+                            outline = cs.outline,
+                            content = if (ready && canMirror && !busy) cs.onSurface else cs.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        FilledPill(
+                            stringResource(R.string.second_mirror),
+                            onClick = { SecondScreen.start(ctx, "mirror") },
+                            enabled = ready && canMirror && !busy,
+                            icon = R.drawable.rounded_screen_share,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         }
         if (s is ScreenState.Starting || s is ScreenState.Ready) {
@@ -246,7 +267,7 @@ fun SecondScreenScreen(onBack: () -> Unit) {
         item { GroupHeader(stringResource(R.string.second_stream)) }
         item {
             CardGroup {
-                if (hasWifi) {
+                if (hasWifi && !windows) {
                     ToolBlock {
                         ScreenConnectionChoice(p.transport) { set(p.copy(transport = it)) }
                     }
@@ -260,10 +281,10 @@ fun SecondScreenScreen(onBack: () -> Unit) {
                     ) { set(p.copy(res = it)) }
                     Choice(
                         stringResource(R.string.second_fps),
-                        SecondScreen.fpsChoices(ctx).sorted().map { it to "$it" },
-                        p.fps,
+                        SecondScreen.fpsChoices(ctx).filter { !windows || it <= 60 }.sorted().map { it to "$it" },
+                        if (windows) p.fps.coerceAtMost(60) else p.fps,
                     ) { set(p.copy(fps = it)) }
-                    if (hevcSupported()) {
+                    if (!windows && hevcSupported()) {
                         Choice(
                             stringResource(R.string.second_codec),
                             listOf("hevc" to "HEVC", "h264" to "H.264"),
@@ -275,29 +296,31 @@ fun SecondScreenScreen(onBack: () -> Unit) {
                         listOf(false to stringResource(R.string.second_pacing_latency), true to stringResource(R.string.second_pacing_smooth)),
                         p.smooth,
                     ) { set(p.copy(smooth = it)) }
-                    Choice(
-                        stringResource(R.string.second_scale),
-                        listOf(1f to "1×", 1.25f to "1.25×", 1.5f to "1.5×", 2f to "2×"),
-                        p.scale,
-                    ) { set(p.copy(scale = it)) }
-                    Choice(
-                        stringResource(R.string.second_side),
-                        listOf(
-                            "left" to stringResource(R.string.second_side_left),
-                            "right" to stringResource(R.string.second_side_right),
-                            "above" to stringResource(R.string.second_side_above),
-                            "below" to stringResource(R.string.second_side_below),
-                        ),
-                        p.side,
-                    ) { set(p.copy(side = it)) }
-                    ScreenOrientationChoice(p.orient) { set(p.copy(orient = it)) }
+                    if (!windows) {
+                        Choice(
+                            stringResource(R.string.second_scale),
+                            listOf(1f to "1×", 1.25f to "1.25×", 1.5f to "1.5×", 2f to "2×"),
+                            p.scale,
+                        ) { set(p.copy(scale = it)) }
+                        Choice(
+                            stringResource(R.string.second_side),
+                            listOf(
+                                "left" to stringResource(R.string.second_side_left),
+                                "right" to stringResource(R.string.second_side_right),
+                                "above" to stringResource(R.string.second_side_above),
+                                "below" to stringResource(R.string.second_side_below),
+                            ),
+                            p.side,
+                        ) { set(p.copy(side = it)) }
+                        ScreenOrientationChoice(p.orient) { set(p.copy(orient = it)) }
+                    }
                     val pcId = pc?.id
                     if (pcId != null && hasScreenTools) {
                         ScreenMirrorTabletChoice(mirrorTabletPrefs[pcId] ?: "ask") {
                             SecondScreen.setMirrorTabletPref(ctx, pcId, it)
                         }
                     }
-                    if (monitors.size > 1) {
+                    if (!windows && monitors.size > 1) {
                         Choice(
                             stringResource(R.string.second_mirror_which),
                             listOf("" to stringResource(R.string.second_mirror_focused)) + monitors.map { it.name to it.name },
@@ -314,8 +337,12 @@ fun SecondScreenScreen(onBack: () -> Unit) {
         }
         item { GroupHeader(stringResource(R.string.dictation_title)) }
         item { DictationSettings() }
-        item { Hint(stringResource(R.string.second_stream_hint)) }
-        item { Hint(stringResource(if (hasWifi) R.string.second_wifi_hint else R.string.second_usb_hint)) }
+        if (windows) {
+            item { Hint(stringResource(R.string.second_windows_hint)) }
+        } else {
+            item { Hint(stringResource(R.string.second_stream_hint)) }
+            item { Hint(stringResource(if (hasWifi) R.string.second_wifi_hint else R.string.second_usb_hint)) }
+        }
     }
 }
 
@@ -402,6 +429,7 @@ internal fun <T> Choice(label: String, options: List<Pair<T, String>>, value: T,
 private fun failure(code: String, hasWifi: Boolean): String = stringResource(
     when (code) {
         "disabled" -> R.string.second_off
+        "locked" -> R.string.action_locked
         "adb" -> if (hasWifi) R.string.second_err_adb_wifi else R.string.second_err_adb
         "usb" -> if (hasWifi) R.string.second_err_usb_wifi else R.string.second_err_usb
         "unauthorized" -> R.string.second_err_unauthorized

@@ -68,6 +68,7 @@ import dev.ii.tools.diag.LogSummary
 import dev.ii.tools.files.FileServer
 import dev.ii.tools.focus.FocusPrefs
 import dev.ii.tools.gallery.Gallery
+import dev.ii.tools.link.HostOs
 import dev.ii.tools.link.LinkHub
 import dev.ii.tools.link.FailReason
 import dev.ii.tools.link.LinkFailure
@@ -554,11 +555,12 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
         item {
             val sp = screenPrefs ?: ScreenPrefs()
             val mirrorTabletPrefs by SecondScreen.mirrorTabletPrefs.collectAsStateWithLifecycle()
+            val windows = (shell?.os ?: pc?.os) == HostOs.WINDOWS
             val hasScreenWifi = shell?.caps?.contains("screenWifi") == true
             val hasScreenTools = shell?.caps?.contains("screenTools") == true
             val pcId = pc?.id
             CardGroup {
-                if (hasScreenWifi) {
+                if (hasScreenWifi && !windows) {
                     ToolBlock {
                         ScreenConnectionChoice(sp.transport) {
                             SecondScreen.setPrefs(ctx, sp.copy(transport = it))
@@ -568,7 +570,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
                 ScreenAdaptiveSwitch(sp.adaptive) {
                     SecondScreen.setPrefs(ctx, sp.copy(adaptive = it))
                 }
-                ToolBlock {
+                if (!windows) ToolBlock {
                     ScreenOrientationChoice(sp.orient) {
                         SecondScreen.setPrefs(ctx, sp.copy(orient = it))
                     }

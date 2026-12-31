@@ -114,14 +114,40 @@ data class LinkFailure(val reason: FailReason, val hosts: List<String>, val port
 /** [toggle] actions have an on/off state the shell keeps the phone told about. */
 data class ShellAction(val id: String, val name: String, val icon: String, val toggle: Boolean)
 
-/** What the shell announced in its `hello`: what it can do right now. */
+/** What the host announced in its `hello`: what it can do right now. */
 data class ShellInfo(
     val name: String,
     val caps: Set<String>,
     val actions: List<ShellAction>,
     /** Fingerprints of the PCs this one is linked with (PC link). */
     val pcLinks: Set<String> = emptySet(),
-)
+    /** Host operating system (`hello.os`; defaults to Linux for legacy shells). */
+    val os: HostOs = HostOs.LINUX,
+    /** Optional host implementation identifier (`hello.host`, e.g. `ii-shell`, `ii-windows`). */
+    val host: String = "",
+    /** Explicit share targets (`hello.shareTargets`); null means legacy ii shell (all targets). */
+    val shareTargets: Set<String>? = null,
+) {
+    /** True when the host supports Mirror mode (legacy `screen` without mode caps enables both). */
+    val canScreenMirror: Boolean
+        get() = "screen" in caps && ("screenMirror" in caps || "screenExtend" !in caps)
+
+    /** True when the host supports Extend mode (legacy `screen` without mode caps enables both). */
+    val canScreenExtend: Boolean
+        get() = "screen" in caps && ("screenExtend" in caps || "screenMirror" !in caps)
+
+    /** Windows gives apps no way to choose its default speaker or microphone. */
+    val canPickAudio: Boolean get() = os != HostOs.WINDOWS
+
+    /** The dot is drawn by the ii shell. */
+    val hasLaser: Boolean get() = os != HostOs.WINDOWS
+
+    /** Windows takes no input from an app on its lock screen. */
+    val padWhileLocked: Boolean get() = os != HostOs.WINDOWS
+
+    /** Whether [target] is accepted by this host for `share`. */
+    fun supportsShareTarget(target: String): Boolean = shareTargets == null || target in shareTargets
+}
 
 /** A paired PC as the switcher lists it: its state, and whether the home controls it. */
 data class PcEntry(
@@ -587,6 +613,10 @@ object LinkHub {
         foreground = true
         stopJob?.cancel()
         ensureSessions()
+        // An activity is in front, so the screen is on: clear any stale quiet state on the shell.
+        screenOff = false
+        val unquiet = quietMessage()
+        online().filter { it.has("quiet") }.forEach { it.socket?.send(unquiet) }
         // A start refused while in the background (the listener's restart) succeeds now.
         LinkService.sync(app)
     }
@@ -684,9 +714,10 @@ object LinkHub {
 
     /** The controlled PC can send its player's queue. */
     fun supportsPcQueue(): Boolean = sel?.has("pcQueue") == true
+    fun supportsPcMix(): Boolean = sel?.has("pcMix") == true
     fun supportsClipHistory(): Boolean = sel?.has("clipHistory") == true
 
-    /** What the phone tells about itself: every connected PC gets it. */
+    /** Phone state fans out to PCs, excluding Windows integrations disabled in the tray. */
     private val TO_ALL = setOf(
         "notif", "notifGone", "notifs", "notifApps", "live", "liveGone", "media", "mediaGone",
         "dnd", "status", "phoneUsage", "call", "caps",
@@ -714,11 +745,26 @@ object LinkHub {
     /** The name of the PC that last spoke on [topic], for a notification about it. */
     fun askerName(topic: String): String = asker(topic)?.pc?.value?.name?.ifEmpty { null } ?: "PC"
 
+    private fun PcLink.acceptsBroadcast(topic: String): Boolean {
+        if ((shell.value?.os ?: pc.value?.os) != HostOs.WINDOWS) return true
+        val cap = when (topic) {
+            "notif", "notifGone", "notifs" -> "notifs"
+            "notifApps" -> "notifFilter"
+            "live", "liveGone" -> "live"
+            "media", "mediaGone" -> "media"
+            "status" -> "phoneData"
+            "call" -> "calls"
+            "caps" -> return true
+            else -> topic
+        }
+        return has(cap)
+    }
+
     fun sendJson(m: JSONObject) {
         val t = m.optString("t")
         val text = m.toString()
         when (t) {
-            in TO_ALL -> online().forEach { it.socket?.send(text) }
+            in TO_ALL -> online().forEach { if (it.acceptsBroadcast(t)) it.socket?.send(text) }
             in TO_ASKER -> asker(t)?.socket?.send(text)
             else -> sel?.socket?.send(text)
         }
@@ -1725,17 +1771,28 @@ object LinkHub {
                 m.optJSONArray("routes")?.let { learnRoutes(link, it) }
                 val caps = m.optJSONArray("caps")
                 val pcLinks = m.optJSONArray("pcLinks")
+                val shareTargetsArr = m.optJSONArray("shareTargets")
+                val os = HostOs.parse(m.optString("os"))
+                val host = m.optString("host")
                 link.shell.value = ShellInfo(
                     name = m.optString("name"),
                     caps = buildSet { if (caps != null) for (i in 0 until caps.length()) add(caps.optString(i)) },
                     actions = list,
                     pcLinks = buildSet { if (pcLinks != null) for (i in 0 until pcLinks.length()) add(pcLinks.optString(i)) },
+                    os = os,
+                    host = host,
+                    shareTargets = shareTargetsArr?.let { arr ->
+                        buildSet { for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotEmpty() }?.let(::add) }
+                    },
                 )
-                // A peer that renamed itself shows the new name.
+                // A peer that renamed itself or reported a new OS updates its saved record.
                 val name = m.optString("name")
-                link.pc.value?.takeIf { name.isNotEmpty() && it.name != name }?.let {
-                    link.pc.value = it.copy(name = name)
-                    LinkPrefs.save(app, links.value.mapNotNull { l -> l.pc.value })
+                link.pc.value?.let { current ->
+                    val updatedName = if (name.isNotEmpty()) name else current.name
+                    if (updatedName != current.name || current.os != os) {
+                        link.pc.value = current.copy(name = updatedName, os = os)
+                        LinkPrefs.save(app, links.value.mapNotNull { l -> l.pc.value })
+                    }
                 }
                 if (link.isRelay) return
                 if (link.has("phoneData")) PhoneData.onLinkConnected(app)
@@ -1832,6 +1889,7 @@ object LinkHub {
                 }
             }
             "pcQueue" -> if (selected) PcQueue.update(m)
+            "pcMix" -> if (selected) dev.ii.tools.media.PcMix.onMessage(m)
             "handoff" -> dev.ii.tools.media.Handoff.onPc(app, m)
             "modeActions" -> if (selected) dev.ii.tools.routines.ModeCatalog.onMessage(app, m)
             "files" -> FileServer.command(app, m)

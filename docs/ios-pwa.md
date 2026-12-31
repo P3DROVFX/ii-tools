@@ -1,6 +1,6 @@
 # ii tools para iPhone e iPad via PWA
 
-**Estado — proposta para o [roadmap](../ROADMAP.md#535-ios-e-ipados-via-pwa--xl--proposta).** Ainda não existe um cliente web distribuído. As rotas, os controles e os prazos de sessão descritos aqui são propostas.
+**Estado — prévia implementada (Fases 1 a 3 concluídas em 2026-12-23, sem validação em iPhone real; ver [roadmap](../ROADMAP.md#535-ios-e-ipados-via-pwa--xl--prévia-fases-1-a-3-feitas) e [contrato final](ios-pwa-contrato.md)).** A Fase 1 está entregue em `web/` (home, controle remoto, áudio, mídia e desbloqueio por senha opt-in), servida pelo `ii_link` via Tailscale Serve ou com [certificado próprio](ios-pwa-certificado.md). Este último revê a regra abaixo de não pedir a instalação de uma autoridade raiz: a que usamos só vale para o nome do PC, e a chave que a criou é descartada. O texto abaixo preserva a proposta original de desenho, com correções pontuais onde o contrato final decidiu diferente.
 
 O objetivo é permitir que alguém com iPhone ou iPad controle o ii pelo Safari e possa adicionar o aplicativo à Tela de Início. A distribuição será pela web, sem IPA, App Store, conta Apple de desenvolvedor, assinatura anual ou renovação semanal. O projeto continua desenvolvível no Linux. Para publicar a primeira versão, precisamos de alguém com um iPhone real para validar instalação, rede e retomada.
 
@@ -15,7 +15,7 @@ O objetivo é permitir que alguém com iPhone ou iPad controle o ii pelo Safari 
 | Segunda versão | Deck com ações autorizadas, indicadores de desempenho sob demanda, touchpad e [teclado de PC](controle-remoto.md#2-teclado-de-pc). Avaliar envio de arquivos escolhidos pelo usuário. |
 | Pesquisa separada | Mirror por WebRTC, gestos e latência. Só assumir suporte depois de medir em aparelho real. |
 
-Ficam fora da primeira versão o desbloqueio remoto, os comandos arbitrários, o espelhamento das notificações de outros apps, o clipboard automático, a conexão permanente em segundo plano e o Extend. A PWA funciona com o PC acessível e o app em uso. A interface em cache só informa a desconexão quando o PC está fora de alcance.
+Ficam fora da primeira versão os comandos arbitrários, o espelhamento das notificações de outros apps, o clipboard automático, a conexão permanente em segundo plano e o Extend (o desbloqueio remoto por senha acabou incluído atrás de uma chave própria, desligada por padrão; o desbloqueio biométrico `unlockBio` segue fora). A PWA funciona com o PC acessível e o app em uso. A interface em cache só informa a desconexão quando o PC está fora de alcance.
 
 ## 2. Instalar e parear
 
@@ -77,7 +77,7 @@ Emitir no momento da aprovação um identificador aleatório de sessão em cooki
 
 Validar Host e Origin exatos, proteger operações HTTP contra CSRF, limitar tentativas, tamanho e frequência de mensagens e aplicar política de conteúdo restrita à própria origem. Tratar títulos e metadados do PC como texto. Recusar sessões vencidas ou revogadas também em sockets abertos. Revisar com o [guia de segurança de WebSocket da OWASP](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html).
 
-Reusar a semântica de `hello`, `caps`, `state`, `workspaces`, `audio`, `pcMedia` e `cmd/ok/err` do ii link. Filtrar campos e ações no servidor por dispositivo, capacidade e estado de bloqueio. Nunca repassar JSON arbitrário ao shell. Ao bloquear o PC, limpar conteúdo sensível e recusar comandos de controle. Não expor `unlock`, `unlockBio`, execução livre ou entradas genéricas de Deck. Restringir também os dados enviados pelo PC, inclusive quando houver um Android conectado ao mesmo tempo.
+Reusar a semântica de `hello`, `caps`, `state`, `workspaces`, `audio`, `pcMedia` e `cmd/ok/err` do ii link. Filtrar campos e ações no servidor por dispositivo, capacidade e estado de bloqueio. Nunca repassar JSON arbitrário ao shell. Ao bloquear o PC, limpar conteúdo sensível e recusar comandos de controle. No contrato final, `unlock` (por senha) é opcional e protegido por chave própria (`iiTools.web.unlock`, desligada por padrão); `unlockBio`, execução livre e entradas genéricas de Deck nunca são expostos. Restringir também os dados enviados pelo PC, inclusive quando houver um Android conectado ao mesmo tempo.
 
 ## 5. Interface e comportamento no iOS
 

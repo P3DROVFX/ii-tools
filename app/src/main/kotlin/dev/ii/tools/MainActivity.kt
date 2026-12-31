@@ -161,22 +161,29 @@ class AudioActivity : ScreenActivity() {
 }
 
 /**
- * The deck. Dock mode is a window state, so it lives here: sideways, screen kept on and
- * dimmed, system bars hidden. Nothing runs in the background for it: the deck is only
- * alive while it is on screen.
+ * The deck. Landscape-first Stream Deck console; dock mode keeps the screen on, dims it,
+ * and hides system bars so the phone can sit beside the monitor all day.
  */
 class DeckActivity : ScreenActivity() {
     private var dock by mutableStateOf(false)
     private var launchFolder by mutableStateOf<String?>(null)
     private var launchNonce by mutableIntStateOf(0)
+    private var demoMode by mutableStateOf(false)
+    private var demoEdit by mutableStateOf(false)
+    private var demoPage by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Loaded here, not at app start: only the deck needs its layout.
         DeckStore.init(this)
         super.onCreate(savedInstanceState)
-        dock = savedInstanceState?.getBoolean(DOCK) ?: false
+        dock = savedInstanceState?.getBoolean(DOCK) ?: intent?.getBooleanExtra(EXTRA_DOCK, false) ?: false
         if (savedInstanceState == null) {
             launchFolder = intent?.getStringExtra(EXTRA_FOLDER)
+            if (BuildConfig.DEBUG) {
+                demoMode = intent?.getBooleanExtra(EXTRA_DEMO, false) ?: false
+                demoEdit = intent?.getBooleanExtra(EXTRA_DEMO_EDIT, false) ?: false
+                demoPage = intent?.getIntExtra(EXTRA_DEMO_PAGE, 0) ?: 0
+            }
         }
         applyDock()
     }
@@ -205,10 +212,13 @@ class DeckActivity : ScreenActivity() {
         },
         initialFolder = launchFolder,
         folderNonce = launchNonce,
+        demoMode = demoMode,
+        demoEdit = demoEdit,
+        demoPage = demoPage,
     )
 
     private fun applyDock() {
-        requestedOrientation = if (dock) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         if (dock) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
@@ -222,6 +232,10 @@ class DeckActivity : ScreenActivity() {
 
     companion object {
         const val EXTRA_FOLDER = "folder"
+        const val EXTRA_DOCK = "dock"
+        const val EXTRA_DEMO = "demo"
+        const val EXTRA_DEMO_EDIT = "demo_edit"
+        const val EXTRA_DEMO_PAGE = "demo_page"
         private const val DOCK = "dock"
         /** Low enough to sit on a desk all day, still readable at a glance. */
         private const val DOCK_BRIGHTNESS = 0.08f
@@ -529,6 +543,42 @@ class MediaModeActivity : ScreenActivity() {
 
     @Composable
     override fun Screen() = MediaModeScreen(onDone = ::finish)
+}
+
+/** Full-screen landscape DJ Transition Editor for ii-music's queue. */
+class MixEditorActivity : ScreenActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyImmersive()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersive()
+    }
+
+    private fun applyImmersive() {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    @Composable
+    override fun Screen() = dev.ii.tools.ui.MixEditorScreen(
+        initialFromId = intent?.getStringExtra(EXTRA_FROM_ID).orEmpty(),
+        initialToId = intent?.getStringExtra(EXTRA_TO_ID).orEmpty(),
+        onClose = ::finish,
+    )
+
+    companion object {
+        const val EXTRA_FROM_ID = "from_id"
+        const val EXTRA_TO_ID = "to_id"
+    }
 }
 
 class WearActivity : ScreenActivity() {

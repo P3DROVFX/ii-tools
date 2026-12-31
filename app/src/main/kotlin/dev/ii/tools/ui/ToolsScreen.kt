@@ -47,39 +47,47 @@ import dev.ii.tools.ui.theme.Expressive
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
-private class Tool(val dest: Dest, @DrawableRes val icon: Int, @StringRes val title: Int)
+private class Tool(
+    val dest: Dest,
+    @DrawableRes val icon: Int,
+    @StringRes val title: Int,
+    /** Host caps that enable this tool (any match suffices); empty means local or always shown. */
+    val caps: Set<String> = emptySet(),
+) {
+    fun supportedBy(hostCaps: Set<String>?): Boolean = hostCaps == null || caps.isEmpty() || caps.any { it in hostCaps }
+}
 
 private val control = listOf(
-    Tool(Dest.REMOTE, R.drawable.rounded_settings_remote, R.string.remote_title),
-    Tool(Dest.AUDIO, R.drawable.rounded_volume_up, R.string.audio_title),
-    Tool(Dest.TOUCHPAD, R.drawable.rounded_touch_app, R.string.touchpad_title),
-    Tool(Dest.DECK, R.drawable.rounded_dashboard, R.string.deck_title),
-    Tool(Dest.DRAW, R.drawable.rounded_draw, R.string.draw_title),
-    Tool(Dest.PRESENTER, R.drawable.rounded_co_present, R.string.present_title),
-    Tool(Dest.PERF, R.drawable.rounded_speed, R.string.perf_title),
-    Tool(Dest.FOCUS, R.drawable.rounded_hourglass_top, R.string.focus_title),
-    Tool(Dest.VOICE, R.drawable.rounded_record_voice_over, R.string.voice_title),
+    Tool(Dest.REMOTE, R.drawable.rounded_settings_remote, R.string.remote_title, setOf("remote", "power", "display")),
+    Tool(Dest.AUDIO, R.drawable.rounded_volume_up, R.string.audio_title, setOf("audio")),
+    Tool(Dest.TOUCHPAD, R.drawable.rounded_touch_app, R.string.touchpad_title, setOf("touchpad")),
+    Tool(Dest.DECK, R.drawable.rounded_dashboard, R.string.deck_title, setOf("deck")),
+    Tool(Dest.DRAW, R.drawable.rounded_draw, R.string.draw_title, setOf("draw")),
+    Tool(Dest.PRESENTER, R.drawable.rounded_co_present, R.string.present_title, setOf("present")),
+    Tool(Dest.PERF, R.drawable.rounded_speed, R.string.perf_title, setOf("perf")),
+    Tool(Dest.FOCUS, R.drawable.rounded_hourglass_top, R.string.focus_title, setOf("focus")),
+    Tool(Dest.VOICE, R.drawable.rounded_record_voice_over, R.string.voice_title, setOf("voice")),
 )
 
 private val sync = listOf(
-    Tool(Dest.NOTIFS, R.drawable.rounded_notifications, R.string.notifs_title),
+    Tool(Dest.NOTIFS, R.drawable.rounded_notifications, R.string.notifs_title, setOf("notifs")),
     Tool(Dest.LIVE, R.drawable.rounded_notifications_active, R.string.live_title),
-    Tool(Dest.CLIPBOARD, R.drawable.rounded_content_paste, R.string.clip_title),
-    Tool(Dest.SHOTS, R.drawable.rounded_screenshot, R.string.shots_title),
-    Tool(Dest.GALLERY, R.drawable.rounded_photo_library, R.string.gallery_title),
-    Tool(Dest.CALLS, R.drawable.rounded_call, R.string.calls_title),
-    Tool(Dest.ROUTINES, R.drawable.rounded_routine, R.string.routines_title),
-    Tool(Dest.PHONE_DATA, R.drawable.rounded_contacts, R.string.data_title),
-    Tool(Dest.CALENDAR, R.drawable.rounded_calendar_month, R.string.cal_title),
-    Tool(Dest.VITALS, R.drawable.rounded_watch, R.string.vitals_title),
-    Tool(Dest.PC_LINK, R.drawable.rounded_timer, R.string.pclink_title),
-    Tool(Dest.WALLPAPER, R.drawable.rounded_wallpaper, R.string.wallpaper_title),
+    Tool(Dest.CLIPBOARD, R.drawable.rounded_content_paste, R.string.clip_title, setOf("clip", "clipHistory")),
+    Tool(Dest.SHOTS, R.drawable.rounded_screenshot, R.string.shots_title, setOf("shots")),
+    Tool(Dest.GALLERY, R.drawable.rounded_photo_library, R.string.gallery_title, setOf("gallery")),
+    Tool(Dest.CALLS, R.drawable.rounded_call, R.string.calls_title, setOf("calls")),
+    Tool(Dest.ROUTINES, R.drawable.rounded_routine, R.string.routines_title, setOf("modes", "remote")),
+    Tool(Dest.PHONE_DATA, R.drawable.rounded_contacts, R.string.data_title, setOf("phoneData", "usage")),
+    Tool(Dest.CALENDAR, R.drawable.rounded_calendar_month, R.string.cal_title, setOf("calendar")),
+    Tool(Dest.VITALS, R.drawable.rounded_watch, R.string.vitals_title, setOf("vitals")),
+    Tool(Dest.PC_LINK, R.drawable.rounded_timer, R.string.pclink_title, setOf("pcLive", "pcLink")),
+    Tool(Dest.WALLPAPER, R.drawable.rounded_wallpaper, R.string.wallpaper_title, setOf("wallpaper", "wallSave")),
 )
 
 private val device = listOf(
-    Tool(Dest.CAMERA, R.drawable.rounded_videocam, R.string.webcam_title),
-    Tool(Dest.MIC, R.drawable.rounded_mic, R.string.mic_title),
-    Tool(Dest.SECOND_SCREEN, R.drawable.rounded_screen_share, R.string.second_title),
+    Tool(Dest.CAMERA, R.drawable.rounded_videocam, R.string.webcam_title, setOf("camera")),
+    Tool(Dest.MIC, R.drawable.rounded_mic, R.string.mic_title, setOf("mic")),
+    Tool(Dest.SECOND_SCREEN, R.drawable.rounded_screen_share, R.string.second_title, setOf("screen")),
     Tool(Dest.WEAR, R.drawable.rounded_watch, R.string.wear_title),
     Tool(Dest.RELAY_SERVER, R.drawable.rounded_settings_input_antenna, R.string.relay_title),
 )
@@ -91,7 +99,13 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
     val status = rememberDeviceStatus()
     val relayed by LiveHub.relayed.collectAsStateWithLifecycle()
     val pc by LinkHub.pc.collectAsStateWithLifecycle()
+    val shell by LinkHub.shell.collectAsStateWithLifecycle()
     val linkStatus by LinkHub.status.collectAsStateWithLifecycle()
+    val hostCaps = if (linkStatus is dev.ii.tools.link.LinkStatus.Online) shell?.caps else null
+    val controlSupported = control.filter { it.supportedBy(hostCaps) }
+    val syncSupported = sync.filter { it.supportedBy(hostCaps) }
+    val deviceSupported = device.filter { it.supportedBy(hostCaps) }
+    val unavailable = if (hostCaps == null) emptyList() else (control + sync + device).filterNot { it.supportedBy(hostCaps) }
     var clipSetup by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         clipSetup = ClipSync.autoSend(ctx) && !ClipWatchService.isEnabled(ctx)
@@ -106,19 +120,29 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
         if (dev.ii.tools.calendar.PhoneCalendar.isEnabled(ctx) && !dev.ii.tools.calendar.PhoneCalendar.canRead(ctx)) add(Dest.CALENDAR)
         if (dev.ii.tools.vitals.Vitals.isShared(ctx) && dev.ii.tools.vitals.Vitals.caps(ctx).isEmpty()) add(Dest.VITALS)
     }
-    val all = control.size + sync.size + device.size
+    val all = controlSupported.size + syncSupported.size + deviceSupported.size
     ToolScaffold(
         title = stringResource(R.string.tools_title),
         onBack = onBack,
         subtitle = if (needs.isEmpty()) pluralStringResource(R.plurals.tools_count, all, all)
         else pluralStringResource(R.plurals.tools_count, all, all) + " · " + pluralStringResource(R.plurals.tools_need_setup, needs.size, needs.size),
     ) {
-        item { GroupHeader(stringResource(R.string.tools_control)) }
-        item { ToolGrid(control, needs, emptyMap(), onOpen) }
-        item { GroupHeader(stringResource(R.string.tools_sync)) }
-        item { ToolGrid(sync, needs, mapOf(Dest.LIVE to relayed.size), onOpen) }
-        item { GroupHeader(stringResource(R.string.tools_device)) }
-        item { ToolGrid(device, needs, emptyMap(), onOpen) }
+        if (controlSupported.isNotEmpty()) {
+            item { GroupHeader(stringResource(R.string.tools_control)) }
+            item { ToolGrid(controlSupported, needs, emptyMap(), onOpen) }
+        }
+        if (syncSupported.isNotEmpty()) {
+            item { GroupHeader(stringResource(R.string.tools_sync)) }
+            item { ToolGrid(syncSupported, needs, mapOf(Dest.LIVE to relayed.size), onOpen) }
+        }
+        if (deviceSupported.isNotEmpty()) {
+            item { GroupHeader(stringResource(R.string.tools_device)) }
+            item { ToolGrid(deviceSupported, needs, emptyMap(), onOpen) }
+        }
+        if (unavailable.isNotEmpty()) {
+            item { GroupHeader(stringResource(R.string.tools_unavailable)) }
+            item { ToolGrid(unavailable, emptySet(), emptyMap(), onOpen) }
+        }
         item { GroupHeader(stringResource(R.string.tools_connection)) }
         item {
             CardGroup {

@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -90,9 +91,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -101,6 +104,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -137,7 +141,11 @@ private val BackdropBase = Color(0xFF08090D)
 private val DefaultAccent = Color(0xFF7B9CFF)
 private const val ONLY_LYRICS_CHROME_TIMEOUT_MS = 3800L
 private const val AUTO_SCROLL_RESUME_DELAY_MS = 1800L
-private const val CENTER_BIAS_FRACTION = 0.38f
+private const val CHAIN_STAGGER_MS = 80L
+private const val CHAIN_MAX_RANK = 6
+private const val CHAIN_MIN_DURATION_MS = 680
+private const val CHAIN_MAX_DURATION_MS = 1600
+private val ChainBounceEasing = CubicBezierEasing(0.45f, 0.12f, 0.45f, 1.08f)
 
 /** Full-screen landscape Media Mode with cover backdrop and frame-synced lyrics. */
 @Composable
@@ -146,12 +154,19 @@ fun MediaModeScreen(onDone: () -> Unit) {
     val player by PcMedia.player.collectAsState()
     val lyrics by PcLyrics.lyrics.collectAsState()
     val nudgeMs by PcLyrics.nudgeMs.collectAsState()
+    val queue by dev.ii.tools.media.PcQueue.queue.collectAsState()
 
     var onlyLyrics by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var mixPair by remember { mutableStateOf<Pair<String, String>?>(null) }
     var chromeVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var scrubbing by remember { mutableStateOf(false) }
+
+    // Watch the queue when ii-music's mixer is active so the Mixer button knows current -> next.
+    if (player?.mix == true && player?.queue == true) {
+        WatchPcQueue(after = 20)
+    }
 
     // Keep the phone awake while lyrics are displayed.
     val view = LocalView.current
@@ -316,6 +331,7 @@ fun MediaModeScreen(onDone: () -> Unit) {
                                         current = lerp(accent, Color.White, 0.72f),
                                         onCurrent = Color(0xFF10131C),
                                     ),
+                                    onOpenMix = if (currentPlayer.mix) { fromId, toId -> mixPair = fromId to toId } else null,
                                     modifier = Modifier.clip(RoundedCornerShape(Radius.row)),
                                 )
                             } else {
@@ -351,13 +367,19 @@ fun MediaModeScreen(onDone: () -> Unit) {
                 .displayCutoutPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
+            val curRow = queue?.current
+            val nxtRow = queue?.next
             TopOverlayBar(
                 showPlayerControls = player != null,
                 onlyLyrics = onlyLyrics,
                 hasQueue = player?.queue == true,
+                hasMix = player?.mix == true && curRow != null && nxtRow != null,
                 queueOpen = queueOpen,
                 nudgeMs = nudgeMs,
                 onBack = onDone,
+                onOpenMix = {
+                    if (curRow != null && nxtRow != null) mixPair = curRow.id to nxtRow.id
+                },
                 onToggleQueue = { queueOpen = !queueOpen },
                 onToggleOnlyLyrics = {
                     onlyLyrics = !onlyLyrics
@@ -371,6 +393,15 @@ fun MediaModeScreen(onDone: () -> Unit) {
                     interactionTick++
                     PcLyrics.setNudge(ctx, 0L)
                 },
+            )
+        }
+
+        // Full-screen DJ Transition Editor overlay when opened from Media Mode or its Queue.
+        mixPair?.let { (fromId, toId) ->
+            MixEditorScreen(
+                initialFromId = fromId,
+                initialToId = toId,
+                onClose = { mixPair = null },
             )
         }
 
@@ -447,9 +478,11 @@ private fun TopOverlayBar(
     showPlayerControls: Boolean,
     onlyLyrics: Boolean,
     hasQueue: Boolean,
+    hasMix: Boolean,
     queueOpen: Boolean,
     nudgeMs: Long,
     onBack: () -> Unit,
+    onOpenMix: () -> Unit,
     onToggleQueue: () -> Unit,
     onToggleOnlyLyrics: () -> Unit,
     onNudgeStep: (Long) -> Unit,
@@ -477,6 +510,11 @@ private fun TopOverlayBar(
                     nudgeMs = nudgeMs,
                     onStep = onNudgeStep,
                     onReset = onNudgeReset,
+                )
+                if (hasMix && !onlyLyrics) GlassActionPill(
+                    iconRes = R.drawable.rounded_tune,
+                    label = stringResource(R.string.mix_open_button),
+                    onClick = onOpenMix,
                 )
                 if (hasQueue && !onlyLyrics) GlassActionPill(
                     iconRes = if (showsQueue) R.drawable.rounded_lyrics else R.drawable.rounded_queue_music,
@@ -1370,6 +1408,56 @@ private fun PlainLyricsView(
     }
 }
 
+private data class LyricChainEvent(
+    val gen: Int = 0,
+    val deltaPx: Float = 0f,
+    val direction: Int = 1,
+    val durationMs: Int = 900,
+    val startMs: Long = 0L,
+    val leadIndex: Int = 0,
+)
+
+private fun medianSongPaceMs(lines: List<LyricLine>): Float {
+    if (lines.size < 3) return 0f
+    val gaps = ArrayList<Float>(lines.size - 1)
+    for (i in 1 until lines.size) {
+        val gap = (lines[i].ms - lines[i - 1].ms).toFloat()
+        if (gap in 120f..20_000f) gaps.add(gap)
+    }
+    if (gaps.isEmpty()) return 0f
+    gaps.sort()
+    return gaps[gaps.size / 2]
+}
+
+private fun chainDurationForIndex(lines: List<LyricLine>, songPaceMs: Float, index: Int): Int {
+    val line = lines.getOrNull(index)
+    val next = lines.getOrNull(index + 1)
+    var paceMs = if (songPaceMs > 0f) songPaceMs else 1400f
+    if (line != null && next != null) {
+        val lineDur = (next.ms - line.ms).toFloat()
+        if (lineDur > 0f) {
+            paceMs = if (songPaceMs > 0f) minOf(lineDur, songPaceMs * 1.35f) else lineDur
+        }
+    }
+    val base = (paceMs * 0.70f).coerceIn(320f, 1400f)
+    return (base * 1.15f).roundToInt().coerceIn(CHAIN_MIN_DURATION_MS, CHAIN_MAX_DURATION_MS)
+}
+
+/** Smootherstep matching MediaModeLyrics.qml: snaps the center line crisply into focus. */
+private fun smootherstep(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t * t * (t * (t * 6f - 15f) + 10f)
+}
+
+private fun blurForDistancePx(distanceInRows: Float, nearBlurPx: Float, farBlurPx: Float): Float {
+    val d = distanceInRows.coerceAtLeast(0f)
+    return when {
+        d <= 1f -> nearBlurPx * d
+        d <= 2f -> nearBlurPx + (farBlurPx - nearBlurPx) * (d - 1f)
+        else -> farBlurPx
+    }
+}
+
 @Composable
 private fun SyncedLyricsList(
     lines: List<LyricLine>,
@@ -1381,15 +1469,40 @@ private fun SyncedLyricsList(
     centered: Boolean,
     onLineTap: (Long) -> Unit,
 ) {
+    val density = LocalDensity.current
     val listState = rememberLazyListState()
     var viewportHeightPx by remember { mutableIntStateOf(0) }
     var userScrollingHold by remember { mutableStateOf(false) }
+    var chainEvent by remember(trackKey) { mutableStateOf(LyricChainEvent()) }
+    var lastCenteredIndex by remember(trackKey) { mutableIntStateOf(-1) }
 
     val currentIndex = findActiveLineIndex(lines, syncPosMs)
+    val songPaceMs = remember(lines) { medianSongPaceMs(lines) }
 
-    // Pause auto-scroll briefly while the user manually flings/scrolls the lyrics.
-    // Only a finger counts: our own animated scroll also flips isScrollInProgress, which
-    // held the auto-scroll and cancelled it halfway, so the list never followed the lyrics.
+    // Fixed row height (matching MediaModeLyrics.qml) eliminates layout reflows during verse changes.
+    val rowHeightPx = remember(viewportHeightPx, centered, density) {
+        if (viewportHeightPx <= 0) with(density) { (if (centered) 86.dp else 74.dp).toPx() }
+        else {
+            val minPx = with(density) { (if (centered) 72.dp else 64.dp).toPx() }
+            val maxPx = with(density) { (if (centered) 118.dp else 102.dp).toPx() }
+            val target = (viewportHeightPx / 4.4f)
+            target.coerceIn(minPx, maxPx)
+        }
+    }
+    val rowHeightDp = with(density) { rowHeightPx.toDp() }
+    val viewportEdgePaddingPx = ((viewportHeightPx - rowHeightPx) * 0.5f).coerceAtLeast(0f)
+    val viewportEdgePaddingDp = with(density) { viewportEdgePaddingPx.toDp() }
+    val nearBlurPx = with(density) { 3.2.dp.toPx() }
+    val farBlurPx = with(density) { 9.5.dp.toPx() }
+    val parallaxMaxPx = with(density) { (if (centered) 32.dp else 24.dp).toPx() }
+
+    val browsingFactor by animateFloatAsState(
+        targetValue = if (userScrollingHold) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "lyrics_browsing_factor",
+    )
+
+    // Pause auto-scroll briefly while the user manually drags the lyrics.
     val dragged by listState.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragged) {
         if (dragged) {
@@ -1400,37 +1513,46 @@ private fun SyncedLyricsList(
         }
     }
 
-    // Snap immediately when track changes.
-    LaunchedEffect(trackKey, lines) {
-        val target = currentIndex.coerceAtLeast(0)
-        if (viewportHeightPx > 0 && target in lines.indices) {
-            val anchorOffset = -(viewportHeightPx * CENTER_BIAS_FRACTION * 0.25f).roundToInt()
-            listState.scrollToItem(target, anchorOffset)
-        } else {
-            listState.scrollToItem(0)
+    // Snap immediately without wave when track or layout changes.
+    LaunchedEffect(trackKey, lines, viewportHeightPx) {
+        if (viewportHeightPx <= 0 || lines.isEmpty()) return@LaunchedEffect
+        val target = currentIndex.coerceIn(0, lines.lastIndex)
+        lastCenteredIndex = target
+        chainEvent = LyricChainEvent(gen = 0)
+        listState.scrollToItem(target, 0)
+    }
+
+    // Shell MediaModeLyrics chain wave: jump the list to the new verse at once, then let each row
+    // release its offset in a staggered cascade with the soft overshoot bounce [0.45, 0.12, 0.45, 1.08].
+    LaunchedEffect(currentIndex, userScrollingHold, viewportHeightPx) {
+        if (userScrollingHold || viewportHeightPx <= 0 || lines.isEmpty()) return@LaunchedEffect
+        val targetIndex = currentIndex.coerceIn(0, lines.lastIndex)
+        val prevScrollPx = listState.firstVisibleItemIndex * rowHeightPx + listState.firstVisibleItemScrollOffset
+        val targetScrollPx = targetIndex * rowHeightPx
+        val rawDeltaPx = targetScrollPx - prevScrollPx
+        listState.scrollToItem(targetIndex, 0)
+        lastCenteredIndex = targetIndex
+
+        if (kotlin.math.abs(rawDeltaPx) > 0.5f && currentIndex >= 0) {
+            val limit = rowHeightPx * 2.2f
+            val clampedDelta = rawDeltaPx.coerceIn(-limit, limit)
+            val direction = if (clampedDelta >= 0f) 1 else -1
+            val durationMs = chainDurationForIndex(lines, songPaceMs, targetIndex)
+            chainEvent = LyricChainEvent(
+                gen = chainEvent.gen + 1,
+                deltaPx = clampedDelta,
+                direction = direction,
+                durationMs = durationMs,
+                startMs = SystemClock.uptimeMillis(),
+                leadIndex = if (direction > 0) targetIndex - 1 else targetIndex + 1,
+            )
         }
     }
 
-    // Spring auto-scroll keeping active line around 38% of viewport height.
-    LaunchedEffect(currentIndex, viewportHeightPx, userScrollingHold) {
-        if (userScrollingHold || viewportHeightPx <= 0 || lines.isEmpty()) return@LaunchedEffect
-        val targetIndex = currentIndex.coerceIn(0, lines.lastIndex)
-        // PixelPlayer's pace: the glide lasts as long as the line (250..2000 ms).
-        val span = ((lines.getOrNull(targetIndex + 1)?.ms ?: (lines[targetIndex].ms + 1000)) - lines[targetIndex].ms)
-            .coerceIn(250L, 2000L).toInt()
-        springScrollToAnchor(listState, targetIndex, viewportHeightPx, CENTER_BIAS_FRACTION, span)
-        // The rows' gaps are still settling (soft bounce) when the glide ends: one more small
-        // glide puts the line back on its anchor.
-        springScrollToAnchor(listState, targetIndex, viewportHeightPx, CENTER_BIAS_FRACTION, 450)
-    }
-
-    val topPad = 48.dp
-    val bottomPad = 140.dp
-
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(top = topPad, bottom = bottomPad),
-        verticalArrangement = Arrangement.spacedBy(if (centered) 18.dp else 14.dp),
+        contentPadding = PaddingValues(top = viewportEdgePaddingDp, bottom = viewportEdgePaddingDp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { viewportHeightPx = it.height }
@@ -1441,18 +1563,26 @@ private fun SyncedLyricsList(
             key = { index, item -> "$index-${item.ms}" },
         ) { index, line ->
             val isCurrent = index == currentIndex
-            val isPast = currentIndex >= 0 && index < currentIndex
             SyncedLyricRow(
+                index = index,
                 line = line,
                 isCurrent = isCurrent,
-                isPast = isPast,
-                distance = if (currentIndex < 0) index + 1 else kotlin.math.abs(index - currentIndex),
+                listState = listState,
+                rowHeightPx = rowHeightPx,
+                rowHeightDp = rowHeightDp,
+                viewportHeightPx = viewportHeightPx,
+                viewportEdgePaddingPx = viewportEdgePaddingPx,
+                nearBlurPx = nearBlurPx,
+                farBlurPx = farBlurPx,
+                parallaxMaxPx = parallaxMaxPx,
+                chainEvent = chainEvent,
+                browsing = userScrollingHold,
+                browsingFactor = browsingFactor,
                 // Only the active line follows the clock: the rest get a constant, so a frame
                 // recomposes one row instead of every visible one.
                 syncPosMs = if (isCurrent) syncPosMs else 0L,
                 accent = accent,
                 centered = centered,
-                canSeek = canSeek,
                 onClick = { onLineTap(line.ms) },
             )
         }
@@ -1461,124 +1591,134 @@ private fun SyncedLyricsList(
 
 @Composable
 private fun SyncedLyricRow(
+    index: Int,
     line: LyricLine,
     isCurrent: Boolean,
-    isPast: Boolean,
-    distance: Int,
+    listState: LazyListState,
+    rowHeightPx: Float,
+    rowHeightDp: Dp,
+    viewportHeightPx: Int,
+    viewportEdgePaddingPx: Float,
+    nearBlurPx: Float,
+    farBlurPx: Float,
+    parallaxMaxPx: Float,
+    chainEvent: LyricChainEvent,
+    browsing: Boolean,
+    browsingFactor: Float,
     syncPosMs: Long,
     accent: Color,
     centered: Boolean,
-    canSeek: Boolean,
     onClick: () -> Unit,
 ) {
-    // PixelPlayer's animated lyrics (the shell's Media Mode took them from there): scale, gap and
-    // opacity follow the distance from the current line, on slow springs that overshoot softly.
-    val slowBounce = spring<Float>(stiffness = Spring.StiffnessVeryLow, dampingRatio = Spring.DampingRatioMediumBouncy)
-    val rowScale by animateFloatAsState(
-        targetValue = when (distance) { 0 -> 1.1f; 1 -> 0.95f; else -> 0.85f },
-        animationSpec = slowBounce,
-        label = "lyric_row_scale",
-    )
-    val rowGap by animateDpAsState(
-        targetValue = when (distance) { 0 -> 20.dp; 1 -> 10.dp; else -> 4.dp },
-        animationSpec = spring(stiffness = Spring.StiffnessVeryLow, dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "lyric_row_gap",
-    )
-    val rowAlpha by animateFloatAsState(
-        targetValue = when (distance) { 0 -> 1f; 1 -> 0.6f; else -> 0.3f },
-        animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioNoBouncy),
-        label = "lyric_row_alpha",
-    )
+    val chainOffset = remember { Animatable(0f) }
+
+    LaunchedEffect(chainEvent.gen) {
+        if (chainEvent.gen == 0) {
+            chainOffset.snapTo(0f)
+            return@LaunchedEffect
+        }
+        val limit = rowHeightPx * 2.2f
+        val startOffset = (chainOffset.value + chainEvent.deltaPx).coerceIn(-limit, limit)
+        chainOffset.snapTo(startOffset)
+
+        val rank = (if (chainEvent.direction > 0) index - chainEvent.leadIndex else chainEvent.leadIndex - index)
+            .coerceIn(0, CHAIN_MAX_RANK)
+        val elapsed = (SystemClock.uptimeMillis() - chainEvent.startMs).coerceAtLeast(0L)
+        val startDelayMs = (rank * CHAIN_STAGGER_MS - elapsed).coerceAtLeast(0L)
+        if (startDelayMs > 0L) delay(startDelayMs)
+
+        chainOffset.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = chainEvent.durationMs, easing = ChainBounceEasing),
+        )
+    }
+
+    LaunchedEffect(browsing) {
+        if (browsing) chainOffset.snapTo(0f)
+    }
+
     val lineInk by animateColorAsState(
-        targetValue = if (isCurrent) lerp(InkLight, accent, 0.14f) else InkLight,
-        animationSpec = spring(stiffness = Spring.StiffnessVeryLow, dampingRatio = Spring.DampingRatioMediumBouncy),
+        targetValue = if (isCurrent) lerp(InkLight, accent, 0.18f) else InkLight,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
         label = "lyric_row_ink",
     )
 
     val align = if (centered) TextAlign.Center else TextAlign.Start
-    // One size for every row: the emphasis is the scale, so the list never reflows.
+    // Fixed layout font size: scale & blur run purely on the GPU layer without reflowing text.
     val baseStyle = TextStyle(
-        fontFamily = flex(weight = 680, width = 102f),
+        fontFamily = flex(weight = 700, width = 102f),
         fontSize = if (centered) 26.sp else 22.sp,
-        lineHeight = if (centered) 34.sp else 29.sp,
+        lineHeight = if (centered) 33.sp else 28.sp,
     )
 
     val interactionSource = remember { MutableInteractionSource() }
-    val rowModifier = Modifier
-        .fillMaxWidth()
-        .graphicsLayer {
-            alpha = rowAlpha
-            scaleX = rowScale
-            scaleY = rowScale
-            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
-                pivotFractionX = if (centered) 0.5f else 0f,
-                pivotFractionY = 0.5f,
-            )
-        }
-        .clip(RoundedCornerShape(Radius.row))
-        .clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = true,
-            onClick = onClick,
-        )
-        .padding(horizontal = 6.dp, vertical = rowGap)
-
-    if (line.text.isBlank() && line.words.isEmpty()) {
-        // Breathing room for instrumental interludes.
-        Spacer(Modifier.height(14.dp))
-        return
-    }
-
     val activeHighlightColor = lineInk
     val textContent: AnnotatedString = if (isCurrent && line.words.isNotEmpty()) {
         buildKaraokeAnnotatedString(
             words = line.words,
             posMs = syncPosMs,
             sungColor = activeHighlightColor,
-            unsungColor = InkLight.copy(alpha = 0.36f),
+            unsungColor = InkLight.copy(alpha = 0.38f),
         )
     } else {
         AnnotatedString(line.text)
     }
 
-    Text(
-        text = textContent,
-        style = baseStyle,
-        color = lineInk,
-        textAlign = align,
-        modifier = rowModifier,
-    )
-}
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(rowHeightDp)
+            .graphicsLayer {
+                val scrollPx = listState.firstVisibleItemIndex * rowHeightPx + listState.firstVisibleItemScrollOffset
+                val itemTopInViewport = viewportEdgePaddingPx + index * rowHeightPx - scrollPx
+                val centerY = itemTopInViewport + rowHeightPx * 0.5f + chainOffset.value
+                val halfViewport = (viewportHeightPx * 0.5f).coerceAtLeast(1f)
+                val distPx = centerY - halfViewport
+                val distanceInRows = if (rowHeightPx > 0f) kotlin.math.abs(distPx) / rowHeightPx else 0f
+                val signedRatio = (distPx / halfViewport).coerceIn(-1f, 1f)
+                val parallaxPx = signedRatio * signedRatio * signedRatio * parallaxMaxPx
+                val focusFactor = smootherstep(1f - distanceInRows.coerceIn(0f, 1f))
 
-private suspend fun springScrollToAnchor(
-    listState: LazyListState,
-    index: Int,
-    viewportHeightPx: Int,
-    anchorFraction: Float,
-    durationMs: Int,
-) {
-    val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-    if (visibleItem == null) {
-        // Estimate offset roughly near anchor before jumping cleanly.
-        val approxOffset = -(viewportHeightPx * anchorFraction * 0.5f).roundToInt()
-        listState.scrollToItem(index, approxOffset)
-    }
-    val itemAfter = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return
-    val itemCenter = itemAfter.offset + itemAfter.size / 2f
-    val desiredCenter = viewportHeightPx * anchorFraction
-    val delta = itemCenter - desiredCenter
-    if (kotlin.math.abs(delta) < 2f) return
+                val depthAlpha = (1f - distanceInRows * 0.34f).coerceAtLeast(0.24f)
+                alpha = depthAlpha + (0.90f - depthAlpha) * browsingFactor
 
-    listState.scroll {
-        var consumed = 0f
-        Animatable(0f).animateTo(
-            targetValue = delta,
-            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
-        ) {
-            val step = value - consumed
-            consumed = value
-            scrollBy(step)
+                val focusScale = 0.85f + 0.15f * focusFactor
+                val rowScale = focusScale + (0.92f - focusScale) * browsingFactor
+                scaleX = rowScale
+                scaleY = rowScale
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
+                    pivotFractionX = if (centered) 0.5f else 0f,
+                    pivotFractionY = 0.5f,
+                )
+                translationY = parallaxPx + chainOffset.value
+
+                val targetBlurPx = blurForDistancePx(distanceInRows, nearBlurPx, farBlurPx) * (1f - browsingFactor)
+                renderEffect = if (targetBlurPx > 0.5f) {
+                    BlurEffect(targetBlurPx, targetBlurPx, TileMode.Decal)
+                } else {
+                    null
+                }
+            }
+            .clip(RoundedCornerShape(Radius.row))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = line.text.isNotBlank() || line.words.isNotEmpty(),
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp),
+        contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
+    ) {
+        if (line.text.isNotBlank() || line.words.isNotEmpty()) {
+            Text(
+                text = textContent,
+                style = baseStyle,
+                color = lineInk,
+                textAlign = align,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
