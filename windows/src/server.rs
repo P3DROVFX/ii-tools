@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, watch, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -26,6 +26,8 @@ use crate::protocol::{
 };
 use crate::screen::{handle_screen_ws, ScreenRegistry};
 
+/// Every phone holds one connection, plus one for the mirror and one per file being sent.
+const MAX_CONNECTIONS: usize = 64;
 const MAX_WS_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Default)]
@@ -128,7 +130,7 @@ impl ServerState {
         backend: Arc<dyn PlatformBackend>,
     ) -> std::io::Result<Arc<Self>> {
         let settings = Settings::load(&identity.state_dir)?;
-        let peers = identity.load_peers();
+        let peers = identity.load_peers()?;
         Ok(Arc::new(Self {
             name,
             port,
@@ -321,12 +323,27 @@ pub async fn run_server_on(
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let acceptor = TlsAcceptor::from(state.identity.tls_config.clone());
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
 
     loop {
-        let (stream, addr) = listener.accept().await?;
+        // One connection that fails to open says nothing about the next.
+        let (stream, addr) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                eprintln!("[server] accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        // Input, answers and mirrored frames are small writes that Nagle would hold back.
+        let _ = stream.set_nodelay(true);
         let acceptor = acceptor.clone();
         let state = state.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let mut peek = [0u8; 1];
             let Ok(Ok(1)) =
                 tokio::time::timeout(Duration::from_secs(10), stream.peek(&mut peek)).await
@@ -1204,6 +1221,37 @@ mod e2e_tests {
         assert_eq!(next_json(&mut ws2).await["t"], "authOk");
 
         srv_task.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn extra_connections_are_dropped_and_the_server_goes_on() {
+        let dir = std::env::temp_dir().join(format!("ii-win-slots-{}", random_hex(6)));
+        let identity = Identity::load_or_create(&dir).unwrap();
+        let connector = tls_connector(&identity.fingerprint);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state =
+            ServerState::new("PC".into(), port, identity, Arc::new(StubBackend::new())).unwrap();
+        let server = tokio::spawn(async move {
+            let _ = run_server_on(listener, state).await;
+        });
+
+        let mut idle = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        let mut extra = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(5), extra.read(&mut [0u8; 1])).await;
+        assert!(matches!(read, Ok(Ok(0) | Err(_))));
+
+        drop(idle);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        connector.connect(name, tcp).await.unwrap();
+
+        server.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }
