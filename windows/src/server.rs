@@ -20,7 +20,9 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::backend::PlatformBackend;
 use crate::discovery::{local_ipv4_addrs, send_wol, wake_adapters};
 use crate::identity::{constant_time_eq, now_ms, random_hex, sha256_hex, Identity, Peer};
-use crate::lane::{handle_lane_connection, Completion, LaneRegistry, Upload, MAX_LANE_FILE_BYTES};
+use crate::lane::{
+    handle_lane_connection, Awaited, Completion, LaneRegistry, Upload, MAX_LANE_FILE_BYTES,
+};
 use crate::protocol::{
     audio_msg, clip_history_changed_msg, clip_history_msg, clip_text_msg, err_msg, ok_msg,
     pc_media_msg, state_msg, CmdErr, HostEvent,
@@ -440,7 +442,7 @@ async fn handle_client(
     let mut pad = PadTracker::default();
     let (mut lane_done_tx, mut lane_done_rx) = tokio::sync::mpsc::channel::<Completion>(8);
     // Files on a lane that the phone still waits to hear about.
-    let mut lane_ids: Vec<i64> = Vec::new();
+    let mut lane_files: Vec<Awaited> = Vec::new();
 
     loop {
         tokio::select! {
@@ -456,7 +458,7 @@ async fn handle_client(
                 if !settings.enabled(Remote) { pad.reset(100.0, 60.0); }
                 if !settings.enabled(Sharing) {
                     (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
-                    for id in lane_ids.drain(..).chain(incoming.take().map(|f| f.upload.id)) {
+                    for id in lane_files.drain(..).filter(Awaited::open).map(|f| f.id).chain(incoming.take().map(|f| f.upload.id)) {
                         ws.send(Message::Text(err_msg(id, CmdErr::Disabled).to_string().into())).await?;
                     }
                 }
@@ -475,7 +477,7 @@ async fn handle_client(
                 }
             }
             Some((id, res)) = lane_done_rx.recv() => {
-                lane_ids.retain(|&waiting| waiting != id);
+                lane_files.retain(|f| f.id != id);
                 let reply = match res {
                     Ok(()) => ok_msg(id),
                     Err(e) => err_msg(id, e),
@@ -493,7 +495,7 @@ async fn handle_client(
                     HostEvent::LockChanged(locked) => {
                         if locked {
                             (lane_done_tx, lane_done_rx) = tokio::sync::mpsc::channel(8);
-                            for id in lane_ids.drain(..).chain(incoming.take().map(|f| f.upload.id)) {
+                            for id in lane_files.drain(..).filter(Awaited::open).map(|f| f.id).chain(incoming.take().map(|f| f.upload.id)) {
                                 ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await?;
                             }
                             state.screens.stop(None, true);
@@ -581,6 +583,8 @@ async fn handle_client(
                                     ws.send(Message::Text(err_msg(id, code).to_string().into())).await?;
                                     continue;
                                 }
+                                // The same file again: it comes on the link, the lane couldn't be had.
+                                lane_files.retain(|f| f.id != id && f.open());
                                 let want_lane = v.get("lane").and_then(Value::as_bool).unwrap_or(false);
                                 if state.backend.is_locked() {
                                     let _ = ws.send(Message::Text(err_msg(id, CmdErr::Locked).to_string().into())).await;
@@ -604,8 +608,8 @@ async fn handle_client(
                                 };
                                 if want_lane {
                                     let reply = match state.lanes.arm_upload(upload, lane_done_tx.clone()) {
-                                        Some(token) => {
-                                            lane_ids.push(id);
+                                        Some((token, file)) => {
+                                            lane_files.push(file);
                                             json!({"t":"lane","id":id,"token":token})
                                         }
                                         None => err_msg(id, CmdErr::Write),
@@ -1178,6 +1182,21 @@ mod e2e_tests {
         assert_eq!(notif_act["t"], "notifAct");
         assert_eq!(notif_act["a"], "dismiss");
         assert_eq!(notif_act["key"], "k1");
+
+        // 5a. A lane that couldn't be opened: the same file comes on the link instead.
+        let mut header = json!({"t":"file","id":44,"name":"fallback.bin","size":4,"purpose":"share","target":"downloads","lane":true});
+        ws.send(Message::Text(header.to_string().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut ws).await["t"], "lane");
+        header["lane"] = json!(false);
+        ws.send(Message::Text(header.to_string().into()))
+            .await
+            .unwrap();
+        ws.send(Message::Binary(b"file".to_vec().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut ws).await, json!({"t":"ok","id":44}));
 
         // 5b. Turning sharing off in the middle of a file tells the phone at once.
         ws.send(Message::Text(
