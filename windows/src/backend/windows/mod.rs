@@ -95,23 +95,28 @@ fn watch_audio(
             }
         }
         let player = media.snapshot();
-        let changed = match (&last_media, &player) {
-            (None, None) => false,
-            (Some(a), Some(b)) => {
-                a.id != b.id
-                    || a.title != b.title
-                    || a.artist != b.artist
-                    || a.playing != b.playing
-                    || a.length != b.length
-                    || expected(a, sent_at.elapsed()).abs_diff(b.position) > 2500
-            }
-            _ => true,
-        };
-        if changed {
+        if is_news(last_media.as_ref(), player.as_ref(), sent_at.elapsed()) {
             let _ = tx.send(HostEvent::MediaChanged(player.clone()));
             last_media = player;
             sent_at = Instant::now();
         }
+    }
+}
+
+/// Whether the phone, which got `sent` this long ago, has to hear what plays now.
+fn is_news(sent: Option<&PcMediaState>, now: Option<&PcMediaState>, since: Duration) -> bool {
+    match (sent, now) {
+        (None, None) => false,
+        (Some(a), Some(b)) => {
+            a.id != b.id
+                || a.title != b.title
+                || a.artist != b.artist
+                || a.playing != b.playing
+                || a.rate != b.rate
+                || a.length != b.length
+                || expected(a, since).abs_diff(b.position) > 2500
+        }
+        _ => true,
     }
 }
 
@@ -326,5 +331,41 @@ impl PlatformBackend for WindowsBackend {
 
     fn screen_touch(&self, x_norm: f32, y_norm: f32, down: bool) {
         self.screen.touch(x_norm, y_norm, down);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_jump_or_another_speed_is_news_and_playing_on_is_not() {
+        let sent = PcMediaState {
+            id: "player".into(),
+            app: "Player".into(),
+            title: "Podcast".into(),
+            artist: String::new(),
+            album: String::new(),
+            playing: true,
+            position: 10_000,
+            length: 600_000,
+            rate: 1.0,
+            can_play: true,
+            can_pause: true,
+            can_next: false,
+            can_previous: false,
+            can_seek: true,
+            url: String::new(),
+        };
+        let at = |position, rate| PcMediaState {
+            position,
+            rate,
+            ..sent.clone()
+        };
+        let second = Duration::from_secs(1);
+        let news = |now: &PcMediaState| is_news(Some(&sent), Some(now), second);
+        assert!(!news(&at(11_000, 1.0)));
+        assert!(news(&at(60_000, 1.0)));
+        assert!(news(&at(11_000, 1.5)));
     }
 }
