@@ -8,6 +8,10 @@
 - **Screen mirroring on Windows** — The phone now opens the Wi-Fi video channel using
   H.264 from the bundled encoder. Windows streams its primary display at up to 1080p
   and 60 fps. The Android app keeps Linux-only options out of the Windows controls.
+- **Faster transfers over UDP** — With *Faster* on, files of 1 MB and up go to the Windows app
+  as encrypted datagrams. Only what the network loses is sent again, and losses no longer slow
+  the rest down. When a network lets no UDP through, the file continues over the connection it
+  used before. The Linux shell keeps the TCP lane until its helper announces `fileLaneUdp`.
 - **Downloads** — Tagged releases include the Windows installer, portable ZIP and
   SHA-256 checksums alongside both signed Android APKs.
 

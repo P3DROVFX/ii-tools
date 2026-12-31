@@ -8,7 +8,7 @@ conectados ao mesmo tempo. Cada um anuncia seus recursos no `hello`.
 
 - **Host** — `ii-tools-windows.exe` mantém a bandeja Win32, a identidade e os
   pares. Usa WebSocket sobre TLS em `/iilink/1`, descoberta UDP na mesma porta
-  e Fast Lane `IIL1`. Sem pares e fora do pareamento, os listeners ficam fechados.
+  e Fast Lane `IIL1` e `IIU1`. Sem pares e fora do pareamento, os listeners ficam fechados.
 - **Janela** — `ui/ii-tools-ui.exe` usa WPF para .NET Framework 4.8. O host abre uma
   única janela sob demanda e transmite mudanças por pipes herdados. Não há painel
   HTTP ou servidor de interface. O processo WPF termina ao fechar a janela.
@@ -37,8 +37,8 @@ Todas as extensões abaixo são aditivas e não exigem bump para `iilink/2`.
   "os": "windows",
   "host": "ii-windows",
   "caps": [
-    "quiet", "notifs", "live", "clip", "clipHistory", "share", "fileLane", "wallpaper",
-    "phoneData", "media", "audio", "pcMedia", "remote", "touchpad", "present",
+    "quiet", "notifs", "live", "clip", "clipHistory", "share", "fileLane", "fileLaneUdp",
+    "wallpaper", "phoneData", "media", "audio", "pcMedia", "remote", "touchpad", "present",
     "screen", "screenMirror", "screenWifi", "power", "wakeRelay", "wakeAck"
   ],
   "actions": [
@@ -119,7 +119,7 @@ A troca do dispositivo padrão pelo celular retorna `unsupported`.
 | --- | --- | --- |
 | Notificações | `notifs`, `live` | Avisos WinRT e listas por celular. `notifAct` dispensa a notificação no Android. |
 | Área de transferência | `clip`, `clipHistory` | Texto Unicode com supressão de eco. Histórico do host em memória com até 100 entradas e 2 MiB. |
-| Arquivos e links | `share`, `fileLane`, `wallpaper` | HTTP(S), Downloads e papel de parede. Até 64 MiB por WebSocket ou 16 GiB via Fast Lane. |
+| Arquivos e links | `share`, `fileLane`, `fileLaneUdp`, `wallpaper` | HTTP(S), Downloads e papel de parede. Até 64 MiB por WebSocket ou 16 GiB via Fast Lane, [por UDP](fast-lane-udp.md) quando a rede deixa. |
 | Status e mídia do celular | `phoneData`, `media` | Bateria, rede e `mediaCmd` para o reprodutor Android. |
 | Áudio e mídia do PC | `audio`, `pcMedia` | WASAPI e GSMTC. A consulta de áudio e mídia é suspensa sem clientes. O modo `quiet` mantém as atualizações de mídia. |
 | Controle remoto | `remote`, `touchpad`, `present` | Entrada via `SendInput`, apresentação e ação `lock`. |

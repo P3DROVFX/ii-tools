@@ -2188,7 +2188,9 @@ object LinkHub {
         val host = (link.status.value as? LinkStatus.Online)?.host
         val pc = link.pc.value
         if (token == null || host == null || pc == null) return FileLane.End.UNREACHED
-        return FileLane.upload(host, pc.port, laneSockets(pc.fingerprint), token, size, open, onProgress)
+        // An `adb reverse` carries TCP only.
+        val udp = link.has(FileLane.UDP) && !UsbLink.isUsb(host) && FileLane.udpReaches(host)
+        return FileLane.upload(host, pc.port, laneSockets(pc.fingerprint), token, size, udp, open, onProgress)
     }
 
     /** The controlled PC's installed apps; they arrive in [apps]. */
