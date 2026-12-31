@@ -38,7 +38,8 @@ Fechar a janela encerra o processo da interface e mantém o host Rust na bandeja
 Clique no ícone ou abra o programa de novo para voltar. No menu do botão direito
 ficam o pareamento, os mesmos oito controles da janela, **Iniciar com o Windows**
 e **Sair do ii tools**. A inicialização automática começa com a janela fechada.
-Antes de atualizar, saia pelo menu da bandeja.
+O instalador fecha o app para atualizar. No pacote portátil, saia antes pelo menu da
+bandeja.
 
 | Controle | O que permite |
 | --- | --- |

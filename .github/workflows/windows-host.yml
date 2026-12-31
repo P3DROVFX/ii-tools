@@ -64,6 +64,9 @@ jobs:
       - name: Check that the portable app reopens from the tray
         run: ./smoke.ps1
 
+      - name: Check that the installer updates and removes a running app
+        run: ./smoke-installer.ps1
+
       - uses: actions/upload-artifact@v4
         with:
           name: ii-tools-windows-x86_64
