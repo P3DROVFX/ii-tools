@@ -371,6 +371,7 @@ private fun HomeBar(pc: PairedPc?, locked: Boolean, scanner: PairScanner, onOpen
                     val msg = when (ClipSync.sendCurrent(ctx)) {
                         null -> R.string.clip_sent
                         "empty" -> R.string.clip_empty
+                        "unsupported" -> R.string.clip_text_only
                         else -> R.string.clip_failed
                     }
                     Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
@@ -451,7 +452,7 @@ private fun BarButton(@DrawableRes icon: Int, label: String, onClick: () -> Unit
 
 /**
  * When the PC's lock screen is up, every other toggle and card gives way to the hero,
- * the password unlock card, and a pinned touchpad.
+ * the password unlock card, and a pinned touchpad where the PC takes it.
  */
 private fun LazyListScope.lockedDashboard(
     pc: PairedPc,
@@ -463,14 +464,15 @@ private fun LazyListScope.lockedDashboard(
         UnlockShellCard(
             supported = "unlock" in shell.caps,
             bioSupported = "unlockBio" in shell.caps,
+            windows = shell.os == HostOs.WINDOWS,
         )
     }
-    item(key = HomeCards.TOUCHPAD) { TouchpadCard("touchpad" in shell.caps, onOpen) }
+    if (shell.padWhileLocked) item(key = HomeCards.TOUCHPAD) { TouchpadCard("touchpad" in shell.caps, onOpen) }
 }
 
 /** Password and direct biometric prompt to unlock the PC's lock screen over ii link. */
 @Composable
-private fun UnlockShellCard(supported: Boolean, bioSupported: Boolean) {
+private fun UnlockShellCard(supported: Boolean, bioSupported: Boolean, windows: Boolean) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
@@ -567,7 +569,7 @@ private fun UnlockShellCard(supported: Boolean, bioSupported: Boolean) {
                         color = if (hasError) cs.error else cs.primary,
                     )
                     Text(
-                        stringResource(R.string.home_unlock_title),
+                        stringResource(if (windows) R.string.home_unlock_windows_title else R.string.home_unlock_title),
                         style = Expressive.wide(22.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -577,7 +579,7 @@ private fun UnlockShellCard(supported: Boolean, bioSupported: Boolean) {
 
             if (!supported) {
                 Text(
-                    stringResource(R.string.home_unlock_unsupported),
+                    stringResource(if (windows) R.string.home_unlock_windows_body else R.string.home_unlock_unsupported),
                     style = Expressive.live(14.sp),
                     color = cs.onSurfaceVariant,
                 )

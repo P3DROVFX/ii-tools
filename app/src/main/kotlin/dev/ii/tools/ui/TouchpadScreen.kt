@@ -88,7 +88,9 @@ fun TouchpadScreen(onBack: () -> Unit) {
     val pc by LinkHub.pc.collectAsStateWithLifecycle()
     val problem by Touchpad.problem.collectAsStateWithLifecycle()
     val online = status is LinkStatus.Online && shell != null
-    val supported = shell?.caps?.contains("touchpad") == true
+    val active by LinkHub.active.collectAsStateWithLifecycle()
+    val locked = shell?.padWhileLocked == false && "lock" in active
+    val supported = shell?.caps?.contains("touchpad") == true && !locked
 
     var padSize by remember { mutableStateOf(IntSize.Zero) }
     var keyboardOpen by remember { mutableStateOf(false) }
@@ -202,6 +204,7 @@ fun TouchpadScreen(onBack: () -> Unit) {
                 ) {
                     val hint = when {
                         !online -> stringResource(R.string.touchpad_offline)
+                        locked -> stringResource(R.string.touchpad_locked)
                         !supported -> stringResource(R.string.touchpad_off)
                         problem == "uinput" -> stringResource(R.string.touchpad_err_uinput)
                         problem == "disabled" -> stringResource(R.string.touchpad_off)

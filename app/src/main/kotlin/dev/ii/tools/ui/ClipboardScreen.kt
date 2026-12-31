@@ -203,6 +203,7 @@ fun ClipboardScreen(onBack: () -> Unit) {
                                 result = when (ClipSync.sendCurrent(ctx)) {
                                     null -> R.string.clip_sent
                                     "empty" -> R.string.clip_empty
+                                    "unsupported" -> R.string.clip_text_only
                                     else -> R.string.clip_failed
                                 }
                                 sending = false
