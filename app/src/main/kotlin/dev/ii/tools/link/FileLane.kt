@@ -134,10 +134,7 @@ object FileLane {
     private fun datagrams(host: String, sock: SSLSocket, size: Long, stream: InputStream, onProgress: (Float) -> Unit): End {
         // Agreeing takes small messages both ways: Nagle would hold each for the other's answer.
         sock.tcpNoDelay = true
-        val lane = runCatching { UdpLane(sock.inetAddress, size) { onProgress(it.toFloat() / size) } }.getOrElse { e ->
-            android.util.Log.w(TAG, "no UDP socket", e)
-            return End.UNREACHED
-        }
+        val lane = UdpLane(sock.inetAddress, size) { onProgress(it.toFloat() / size) }
         val offer = ByteArray(UdpLane.OFFER)
         runCatching {
             sock.outputStream.apply { write(byteArrayOf((lane.port shr 8).toByte(), lane.port.toByte())); flush() }

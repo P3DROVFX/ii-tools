@@ -1693,6 +1693,36 @@ mod e2e_tests {
         assert_eq!((&file_ok["t"], &file_ok["id"]), (&json!("ok"), &json!(43)));
         assert_eq!(*backend.received.lock().unwrap(), payload);
 
+        // 4c. A phone that got no UDP socket says port 0 and sends everything on the lane.
+        let payload: Vec<u8> = payload.iter().rev().copied().collect();
+        ws.send(Message::Text(
+            json!({"t":"file","id":44,"name":"udp.bin","size":payload.len(),"purpose":"share","target":"downloads","lane":true})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let offer = next_json(&mut ws).await;
+        hex::decode_to_slice(offer["token"].as_str().unwrap(), &mut lane_tok).unwrap();
+        let mut lane_tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        lane_tcp.write_all(b"IIU1").await.unwrap();
+        let mut lane_tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), lane_tcp)
+            .await
+            .unwrap();
+        lane_tls.write_all(&lane_tok).await.unwrap();
+        lane_tls.write_all(&[0; 2]).await.unwrap();
+        lane_tls.flush().await.unwrap();
+        let mut offer = [0u8; crate::lane_udp::OFFER_LEN];
+        lane_tls.read_exact(&mut offer).await.unwrap();
+        lane_tls.write_all(&[0; 8]).await.unwrap();
+        lane_tls.write_all(&payload).await.unwrap();
+        lane_tls.flush().await.unwrap();
+        lane_tls.read_exact(&mut ack_byte).await.unwrap();
+        assert_eq!(ack_byte[0], 0);
+        assert_eq!(next_json(&mut ws).await, json!({"t":"ok","id":44}));
+        assert_eq!(*backend.received.lock().unwrap(), payload);
+
         // 5. Test bidirectional notification dismiss.
         ws.send(Message::Text(
             json!({"t":"notif","n":{"key":"k1","pkg":"com.test","app":"Test","title":"Hi","text":"Body","time":1}})

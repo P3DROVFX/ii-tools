@@ -149,6 +149,20 @@ class UdpLaneTest {
     }
 
     @Test
+    fun aPhoneWithoutASocketLeavesTheWholeFileToTheLane() {
+        val file = bytes(2_000_000)
+        val pc = Pc(file.size) { _, _ -> false }
+        val input = ByteArrayInputStream(file)
+        val lane = UdpLane(here, file.size.toLong(), { throw java.net.SocketException("Too many open files") })
+        assertEquals(0, lane.port)
+        assertEquals(UdpLane.End.STALLED, lane.send(pc.offer, input))
+        val out = ByteArrayOutputStream()
+        assertEquals(UdpLane.End.DONE, lane.resume(out, input))
+        pc.close()
+        assertArrayEquals(ByteArray(8) + file, out.toByteArray())
+    }
+
+    @Test
     fun aFileThatEndsEarlySaysSo() {
         val pc = Pc(5_000_000) { _, _ -> false }
         val lane = UdpLane(here, 5_000_000)
