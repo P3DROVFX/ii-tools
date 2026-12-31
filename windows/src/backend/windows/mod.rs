@@ -10,6 +10,7 @@ pub mod notifications;
 pub mod screen;
 pub mod share;
 pub mod system;
+pub mod update;
 
 use ::windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use std::path::Path;

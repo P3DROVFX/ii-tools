@@ -27,6 +27,7 @@ public sealed partial class MainWindow : Window
     private bool applying;
     private bool closing;
     private bool confirming;
+    private string hiddenUpdate;
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -128,6 +129,9 @@ public sealed partial class MainWindow : Window
                 FeatureList.ItemsSource = features;
             }
             StartAtLogin.IsOn = next.Startup;
+            UpdateChecks.IsOn = next.CheckUpdates;
+            UpdateBar.Message = string.Format(Strings.UpdateReady, next.Update);
+            UpdateBar.IsOpen = next.Update != null && next.Update != hiddenUpdate;
             foreach (var row in features)
             {
                 var latest = next.Features.FirstOrDefault(f => f.Key == row.Key);
@@ -383,6 +387,16 @@ public sealed partial class MainWindow : Window
     {
         if (!applying && state != null) Send(new("startup", On: StartAtLogin.IsOn));
     }
+
+    private void ToggleUpdates(object sender, RoutedEventArgs e)
+    {
+        if (!applying && state != null) Send(new("checkUpdates", On: UpdateChecks.IsOn));
+    }
+
+    private void OpenUpdate(object sender, RoutedEventArgs e) => Send(new("openUpdate"));
+
+    // Until the window opens again, or there is a newer version still.
+    private void HideUpdate(InfoBar sender, object args) => hiddenUpdate = state?.Update;
 
     private void StopMirror(object sender, RoutedEventArgs e) => Send(new("stopMirror"));
 
