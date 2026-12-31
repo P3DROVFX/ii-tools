@@ -398,6 +398,8 @@
     <string name="wallsave_saving">Baixando…</string>
     <string name="wallsave_done">Wallpaper salvo em Pictures/ii tools</string>
     <string name="wallsave_failed">Não foi possível salvar o wallpaper</string>
+    <string name="phonewall_title">Mostrar meu wallpaper no PC</string>
+    <string name="phonewall_summary">Os PCs pareados desenham este celular com uma cópia pequena dos wallpapers do início e do bloqueio</string>
     <string name="remote_display">Tela</string>
     <string name="display_brightness">Brilho</string>
     <string name="display_night">Luz noturna</string>

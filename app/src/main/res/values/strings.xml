@@ -399,6 +399,8 @@
     <string name="wallsave_saving">Downloading…</string>
     <string name="wallsave_done">Wallpaper saved to Pictures/ii tools</string>
     <string name="wallsave_failed">Could not save the wallpaper</string>
+    <string name="phonewall_title">Show my wallpaper on the PC</string>
+    <string name="phonewall_summary">Paired PCs draw this phone with a small copy of its home and lock wallpapers</string>
     <string name="remote_display">Display</string>
     <string name="display_brightness">Brightness</string>
     <string name="display_night">Night light</string>

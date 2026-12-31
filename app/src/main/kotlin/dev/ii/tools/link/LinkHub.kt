@@ -814,6 +814,7 @@ object LinkHub {
         caps.put("launcherIcons")
         Look.caps().forEach { caps.put(it) }
         WallSync.caps(app).forEach { caps.put(it) }
+        PhoneWall.caps(app).forEach { caps.put(it) }
         FileServer.caps(app).forEach { caps.put(it) }
         Gallery.caps(app).forEach { caps.put(it) }
         PhoneUsage.caps(app).forEach { caps.put(it) }
@@ -1856,6 +1857,8 @@ object LinkHub {
                 "notifs" -> NotifMirror.sendAll()
                 "launcherIcons" -> m.optJSONArray("pkgs")?.let { k -> LauncherIcons.want(app, List(k.length()) { k.optString(it) }) }
                 "photos" -> m.optJSONArray("keys")?.let { k -> PhoneData.onPhotosAsked(List(k.length()) { k.optString(it) }) }
+                "phoneWall" -> PhoneWall.onAsked(app, link.key)
+                "phoneWallImage" -> m.optJSONArray("keys")?.let { k -> PhoneWall.onImagesAsked(app, link.key, List(k.length()) { k.optString(it) }) }
                 "phoneUsage" -> PhoneUsage.onGet(app, m.optString("since"))
                 "calendar" -> dev.ii.tools.calendar.PhoneCalendar.onAsked(app, link.key, m)
                 "vitals" -> dev.ii.tools.vitals.Vitals.onGet(app, link.key, m)

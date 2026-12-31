@@ -481,6 +481,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpen: (Dest) -> Unit) {
                     gallery = it
                     Gallery.setEnabled(ctx, it)
                 }, R.drawable.rounded_photo_library, enabled = s.galleryImages, summary = if (!s.galleryImages) stringResource(R.string.settings_needs_gallery) else null)
+                PhoneWallRow()
                 SwitchRow(stringResource(R.string.clip_auto), clipAuto, {
                     clipAuto = it
                     ClipSync.setAutoSend(ctx, it)
