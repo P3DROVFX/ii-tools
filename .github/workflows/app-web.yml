@@ -9,6 +9,7 @@ on:
       - 'wear/**'
       - 'web/**'
       - 'gradle/**'
+      - 'gradlew'
       - '*.gradle.kts'
       - 'gradle.properties'
       - '.github/workflows/app-web.yml'
