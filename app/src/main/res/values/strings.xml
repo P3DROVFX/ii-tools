@@ -1366,6 +1366,7 @@
     <string name="mix_load_error">Could not load transition</string>
     <string name="mix_save_error">Couldn\'t save the transition</string>
     <string name="mix_save_error_body">Your edits are still here. Check the connection to the PC and save again.</string>
+    <string name="mix_save_other_pc">This transition is on another PC. Your edits are still here: go back to that PC and save again.</string>
     <string name="mix_length_bars">Length in bars</string>
     <string name="mix_bars_short">%1$d bars</string>
     <string name="mix_loop">Loop</string>
