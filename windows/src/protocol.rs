@@ -105,6 +105,8 @@ pub enum CmdErr {
     TooLarge,
     Write,
     Unsupported,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Timeout,
 }
 
 impl CmdErr {
@@ -118,6 +120,7 @@ impl CmdErr {
             CmdErr::TooLarge => "too_large",
             CmdErr::Write => "write",
             CmdErr::Unsupported => "unsupported",
+            CmdErr::Timeout => "timeout",
         }
     }
 }

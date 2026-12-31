@@ -310,6 +310,6 @@ async fn check_updates(state: Arc<ServerState>, updates: Arc<Updates>) {
 }
 
 fn report(error: std::io::Error) {
-    // A modal error dialog must not block the link's single runtime thread.
+    // A modal error dialog must not hold up the tray and the other windows.
     std::thread::spawn(move || tray::error(&error.to_string()));
 }
