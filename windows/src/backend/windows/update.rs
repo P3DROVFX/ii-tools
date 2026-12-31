@@ -4,7 +4,9 @@ use windows::core::{h, HSTRING};
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::Uri;
 use windows::Web::Http::HttpClient;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{
+    NotificationSetting, ToastNotification, ToastNotificationManager,
+};
 
 use crate::tray::local;
 use crate::update::{page, LATEST};
@@ -21,8 +23,9 @@ pub fn ask_github() -> windows::core::Result<String> {
     Ok(answer.get()?.to_string())
 }
 
+/// Shows the notice, and says whether Windows took it: not while notifications are off.
 /// `version` comes from `Updates`, which only lets numbers through.
-pub fn notify(version: &str) -> windows::core::Result<()> {
+pub fn notify(version: &str) -> windows::core::Result<bool> {
     super::ensure_runtime();
     let title = local("is available", "está disponível");
     let text = local(
@@ -37,7 +40,12 @@ pub fn notify(version: &str) -> windows::core::Result<()> {
     doc.LoadXml(&HSTRING::from(xml))?;
     let toast = ToastNotification::CreateToastNotification(&doc)?;
     toast.SetTag(h!("update"))?;
-    ToastNotificationManager::CreateToastNotifierWithId(h!("dev.ii.tools.windows"))?.Show(&toast)
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(h!("dev.ii.tools.windows"))?;
+    notifier.Show(&toast)?;
+    // Windows has no setting to tell for an app that never showed a notification before.
+    Ok(notifier
+        .Setting()
+        .map_or(true, |s| s == NotificationSetting::Enabled))
 }
 
 #[cfg(test)]

@@ -101,6 +101,16 @@ impl Updates {
         Ok(())
     }
 
+    /// Like `change`, but a file that can't be written only means asking or telling again after
+    /// a restart.
+    fn note(&self, change: impl FnOnce(&mut Saved)) {
+        let mut saved = self.saved.lock().unwrap();
+        change(&mut saved);
+        if let Ok(data) = serde_json::to_vec_pretty(&*saved) {
+            let _ = fs::write(&self.path, data);
+        }
+    }
+
     pub fn auto(&self) -> bool {
         self.saved.lock().unwrap().auto
     }
@@ -121,20 +131,22 @@ impl Updates {
         saved.latest.filter(|v| *v > self.current).map(name)
     }
 
-    /// Takes GitHub's answer. Returns a newer version the first time it shows up.
+    /// Takes GitHub's answer. Returns a newer version until [`told`](Self::told) about it.
     pub fn answered(&self, answer: &str, now: u64) -> Option<String> {
         let latest = released(answer);
-        let mut news = None;
-        let result = self.change(|saved| {
+        self.note(|saved| {
             saved.checked_at = now;
             saved.latest = latest;
-            news = latest.filter(|v| *v > self.current && saved.notified != Some(*v));
-            if news.is_some() {
-                saved.notified = news;
-            }
         });
-        // Without the note in the file, every check would show the notice again.
-        result.ok().and(news).map(name)
+        let notified = self.saved.lock().unwrap().notified;
+        latest
+            .filter(|v| *v > self.current && notified != Some(*v))
+            .map(name)
+    }
+
+    /// Windows showed the notice for `version`.
+    pub fn told(&self, version_shown: &str) {
+        self.note(|saved| saved.notified = version(version_shown));
     }
 }
 
@@ -160,6 +172,9 @@ mod tests {
 
         let newer = release("v1.10.0", "ii-tools-windows-1.10.0-x64-setup.exe");
         assert_eq!(updates.answered(&newer, day).as_deref(), Some("1.10.0"));
+        // Windows didn't show it, so the next check brings it again.
+        assert_eq!(updates.answered(&newer, day).as_deref(), Some("1.10.0"));
+        updates.told("1.10.0");
         assert_eq!(updates.answered(&newer, day), None);
         assert!(!updates.due(day + 1) && updates.due(2 * day) && updates.due(0));
 

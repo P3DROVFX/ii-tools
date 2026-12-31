@@ -292,7 +292,14 @@ async fn check_updates(state: Arc<ServerState>, updates: Arc<Updates>) {
         match answer {
             Ok(Ok(answer)) => {
                 if let Some(version) = updates.answered(&answer, now_ms()) {
-                    let _ = tokio::task::spawn_blocking(move || github::notify(&version)).await;
+                    let notice = version.clone();
+                    match tokio::task::spawn_blocking(move || github::notify(&notice)).await {
+                        Ok(Ok(true)) => updates.told(&version),
+                        // The bar in the window tells it too, and the next check tries again.
+                        Ok(Ok(false)) => eprintln!("[update] notifications are off"),
+                        Ok(Err(e)) => eprintln!("[update] cannot show the notice: {e}"),
+                        Err(_) => {}
+                    }
                 }
                 state.changed();
             }
