@@ -13,10 +13,12 @@ use tokio::sync::mpsc;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
+use crate::backend::windows::update as github;
 use crate::identity::now_ms;
 use crate::server::ServerState;
 use crate::settings::Feature;
 use crate::tray::{self, Action};
+use crate::update::{self, Updates};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -43,9 +45,13 @@ enum Request {
         on: bool,
     },
     StopMirror,
+    CheckUpdates {
+        on: bool,
+    },
+    OpenUpdate,
 }
 
-fn apply(state: &Arc<ServerState>, request: Request) -> std::io::Result<()> {
+fn apply(state: &Arc<ServerState>, updates: &Updates, request: Request) -> std::io::Result<()> {
     match request {
         Request::Pair => {
             state.open_pairing();
@@ -60,6 +66,15 @@ fn apply(state: &Arc<ServerState>, request: Request) -> std::io::Result<()> {
         Request::StopMirror => {
             state.screens.stop(None, true);
             state.changed();
+        }
+        Request::CheckUpdates { on } => {
+            updates.set_auto(on)?;
+            state.changed();
+        }
+        Request::OpenUpdate => {
+            if let Some(version) = updates.available() {
+                let _ = state.backend.open_url(&update::page(&version));
+            }
         }
         Request::Dismiss { id, key } => {
             if !state.devices.dismiss(state, &id, &key) {
@@ -122,7 +137,7 @@ impl PairingCode {
     }
 }
 
-fn snapshot(state: &ServerState, code: &mut PairingCode) -> Value {
+fn snapshot(state: &ServerState, updates: &Updates, code: &mut PairingCode) -> Value {
     let peers = state.peers.lock().unwrap();
     let devices = state.devices.snapshot(&peers, state.screens.active_owner());
     drop(peers);
@@ -135,6 +150,7 @@ fn snapshot(state: &ServerState, code: &mut PairingCode) -> Value {
         "name":state.name, "version":env!("II_VERSION"), "port":state.port,
         "fingerprint":state.identity.fingerprint, "devices":devices,
         "features":features, "startup":tray::startup(), "pairing":code.current(state),
+        "update":updates.available(), "checkUpdates":updates.auto(),
     })
 }
 
@@ -151,6 +167,7 @@ fn check_exit(status: ExitStatus) -> std::io::Result<()> {
 
 async fn window(
     state: Arc<ServerState>,
+    updates: Arc<Updates>,
     mut show: mpsc::UnboundedReceiver<bool>,
 ) -> std::io::Result<()> {
     let program = std::env::current_exe()?
@@ -171,7 +188,7 @@ async fn window(
         .spawn()?;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut input = child.stdin.take().unwrap();
-    let mut updates = state.updates.subscribe();
+    let mut changes = state.updates.subscribe();
     let mut code = PairingCode::default();
     loop {
         let message = tokio::select! {
@@ -180,7 +197,7 @@ async fn window(
             line = lines.next_line() => {
                 let Some(line) = line? else { break };
                 let Ok(request) = serde_json::from_str(&line) else { continue };
-                match apply(&state, request) {
+                match apply(&state, &updates, request) {
                     Ok(_) => continue,
                     Err(e) => json!({"error":e.to_string()}),
                 }
@@ -189,16 +206,16 @@ async fn window(
                 let Some(pair) = open else { return Ok(()) };
                 if let Some(pid) = child.id() { unsafe { let _ = AllowSetForegroundWindow(pid); } }
                 if pair { state.open_pairing(); }
-                let mut msg = snapshot(&state, &mut code);
+                let mut msg = snapshot(&state, &updates, &mut code);
                 msg["activate"] = json!(true);
                 msg
             }
-            _ = updates.changed() => snapshot(&state, &mut code),
+            _ = changes.changed() => snapshot(&state, &updates, &mut code),
         };
         if !message["error"].is_null() {
             state.changed();
         } else {
-            updates.borrow_and_update();
+            changes.borrow_and_update();
         }
         let mut line = serde_json::to_vec(&message)?;
         line.push(b'\n');
@@ -220,6 +237,8 @@ pub async fn run(
     pair: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (send, mut actions) = mpsc::unbounded_channel();
+    let updates = Arc::new(Updates::load(&state.identity.state_dir, env!("II_VERSION")));
+    tokio::spawn(check_updates(state.clone(), updates.clone()));
     let _tray = tray::start(state.settings.subscribe(), send.clone())?;
     if !background || pair {
         send.send(if pair { Action::Pair } else { Action::Open })?;
@@ -235,9 +254,9 @@ pub async fn run(
                 let (tx, rx) = mpsc::unbounded_channel();
                 tx.send(pair)?;
                 panel = Some(tx);
-                let state = state.clone();
+                let (state, updates) = (state.clone(), updates.clone());
                 tokio::spawn(async move {
-                    let result = window(state.clone(), rx).await;
+                    let result = window(state.clone(), updates, rx).await;
                     state.cancel_pairing();
                     if let Err(e) = result {
                         report(e);
@@ -257,6 +276,37 @@ pub async fn run(
         }
     }
     Ok(())
+}
+
+/// Not right at the start: Windows is busy enough at sign-in. A failed check, without a
+/// network for example, gets another try an hour later.
+async fn check_updates(state: Arc<ServerState>, updates: Arc<Updates>) {
+    let mut wait = Duration::from_secs(60);
+    loop {
+        tokio::time::sleep(wait).await;
+        wait = Duration::from_secs(60 * 60);
+        if !updates.due(now_ms()) {
+            continue;
+        }
+        let answer = tokio::task::spawn_blocking(github::ask_github).await;
+        match answer {
+            Ok(Ok(answer)) => {
+                if let Some(version) = updates.answered(&answer, now_ms()) {
+                    let notice = version.clone();
+                    match tokio::task::spawn_blocking(move || github::notify(&notice)).await {
+                        Ok(Ok(true)) => updates.told(&version),
+                        // The bar in the window tells it too, and the next check tries again.
+                        Ok(Ok(false)) => eprintln!("[update] notifications are off"),
+                        Ok(Err(e)) => eprintln!("[update] cannot show the notice: {e}"),
+                        Err(_) => {}
+                    }
+                }
+                state.changed();
+            }
+            Ok(Err(e)) => eprintln!("[update] cannot ask GitHub: {e}"),
+            Err(_) => {}
+        }
+    }
 }
 
 fn report(error: std::io::Error) {

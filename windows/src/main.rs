@@ -13,6 +13,8 @@ mod settings;
 mod tray;
 #[cfg(windows)]
 mod ui;
+#[cfg(any(windows, test))]
+mod update;
 
 use std::path::PathBuf;
 use std::sync::Arc;

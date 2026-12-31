@@ -24,6 +24,8 @@ namespace IiTools
         public string Fingerprint { get; set; }
         public int Port { get; set; }
         public bool Startup { get; set; }
+        public bool CheckUpdates { get; set; }
+        public string Update { get; set; }
         public Pairing Pairing { get; set; }
         public Feature[] Features { get; set; }
         public Phone[] Devices { get; set; }

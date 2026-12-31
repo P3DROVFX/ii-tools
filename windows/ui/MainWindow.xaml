@@ -132,7 +132,14 @@
             </NavigationView.FooterMenuItems>
 
             <Grid RowDefinitions="Auto,*">
-                <InfoBar x:Name="FeedbackBar" Margin="28,12,28,0" IsOpen="False"/>
+                <StackPanel Margin="28,0,28,0">
+                    <InfoBar x:Name="UpdateBar" Margin="0,12,0,0" IsOpen="False" Severity="Informational" CloseButtonClick="HideUpdate">
+                        <InfoBar.ActionButton>
+                            <Button Content="{x:Bind local:Strings.OpenUpdate}" Click="OpenUpdate"/>
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+                    <InfoBar x:Name="FeedbackBar" Margin="0,12,0,0" IsOpen="False"/>
+                </StackPanel>
                 <ScrollViewer x:Name="Scroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
                     <StackPanel Padding="32,24,32,36" MaxWidth="980" HorizontalAlignment="Stretch">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,0,0,20">
@@ -442,6 +449,20 @@
                                         MinWidth="0" VerticalAlignment="Center"
                                         AutomationProperties.Name="{x:Bind local:Strings.Startup}"
                                         AutomationProperties.HelpText="{x:Bind local:Strings.StartupDetail}"/>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SettingsCard}" Margin="0,4,0,0">
+                                <Grid ColumnDefinitions="24,*,Auto" ColumnSpacing="16">
+                                    <FontIcon Glyph="&#xE895;" FontSize="20" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="{x:Bind local:Strings.CheckUpdates}" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{x:Bind local:Strings.CheckUpdatesDetail}" Style="{StaticResource Caption}"/>
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="2" x:Name="UpdateChecks" Toggled="ToggleUpdates"
+                                        OnContent="{x:Bind local:Strings.On}" OffContent="{x:Bind local:Strings.Off}"
+                                        MinWidth="0" VerticalAlignment="Center"
+                                        AutomationProperties.Name="{x:Bind local:Strings.CheckUpdates}"
+                                        AutomationProperties.HelpText="{x:Bind local:Strings.CheckUpdatesDetail}"/>
                                 </Grid>
                             </Border>
                             <TextBlock Text="{x:Bind local:Strings.Permissions}" Style="{StaticResource BodyStrongTextBlockStyle}"

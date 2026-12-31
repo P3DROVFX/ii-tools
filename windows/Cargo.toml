@@ -57,6 +57,8 @@ windows = { version = "0.58", features = [
     "Media_Control",
     "ApplicationModel_DataTransfer",
     "UI_Notifications",
+    "Web_Http",
+    "Web_Http_Headers",
     "Data_Xml_Dom",
     "Foundation",
     "Foundation_Collections",
