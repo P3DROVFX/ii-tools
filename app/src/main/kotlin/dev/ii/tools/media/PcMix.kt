@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Immutable
 import dev.ii.tools.link.LinkHub
+import dev.ii.tools.link.LinkStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -356,15 +357,19 @@ object PcMix {
         }
     }
 
+    /** Nothing asked of the PC gets its answer any more. The edits stay, to save once it is back. */
     internal fun onLinkLost() {
         main.post {
-            if (_state.value.open) {
-                _state.value = _state.value.copy(
-                    loading = false,
-                    saving = false,
-                    preview = MixPreviewState(),
-                )
-            }
+            val st = _state.value
+            if (!st.open) return@post
+            _state.value = st.copy(
+                loading = false,
+                saving = false,
+                error = if (st.loading) "offline" else st.error,
+                preview = MixPreviewState(),
+            )
+            onSaveResult?.invoke(false, "offline")
+            onSaveResult = null
         }
     }
 
@@ -509,6 +514,13 @@ object PcMix {
             } else if (wasOff) {
                 catalog?.optJSONObject("patches")?.optJSONObject("fade")?.let { copyInto(d, it) }
                 d.put("bars", clamped).put("mode", "custom").put("preset_name", "custom").put("presetName", "custom").put("bypass", false)
+                // A was playing to its end: step back so the whole overlap has sound.
+                val latest = max(0f, st.durA - clamped * 4f * st.beatSecA)
+                if (st.outCueSec > latest) {
+                    val beat = st.analysisA?.beats?.lastOrNull { it <= latest && latest - it <= st.beatSecA }
+                    val cue = (beat ?: latest).toDouble()
+                    d.put("out_start_sec", cue).put("outCueSec", cue)
+                }
             }
         }
         setRange(1, max(1, clamped))
@@ -761,6 +773,7 @@ object PcMix {
         val st = _state.value
         val d = st.draft ?: return
         if (st.saving) return
+        if (LinkHub.status.value !is LinkStatus.Online) return onDone(false, "offline")
         onSaveResult = onDone
         _state.value = st.copy(saving = true)
         LinkHub.send(

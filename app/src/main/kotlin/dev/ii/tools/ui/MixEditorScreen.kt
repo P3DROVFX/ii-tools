@@ -1,5 +1,6 @@
 package dev.ii.tools.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -118,7 +119,9 @@ fun MixEditorScreen(
 ) {
     val st by PcMix.state.collectAsState()
     val queue by PcQueue.queue.collectAsState()
-    var confirmDiscard by remember { mutableStateOf(false) }
+    // What the unsaved edits stand in the way of: closing, or another pair.
+    var afterDiscard by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var saveProblem by remember { mutableStateOf<String?>(null) }
 
     WatchPcQueue(after = 40)
 
@@ -140,12 +143,16 @@ fun MixEditorScreen(
         queueItems.indexOfFirst { it.id == st.fromId }.takeIf { it >= 0 && it + 1 < queueItems.size } ?: -1
     }
 
-    fun requestClose() {
-        if (st.dirty) confirmDiscard = true else {
-            PcMix.close()
-            onClose()
-        }
+    fun unlessDirty(then: () -> Unit) {
+        if (st.dirty) afterDiscard = then else then()
     }
+
+    fun requestClose() = unlessDirty {
+        PcMix.close()
+        onClose()
+    }
+
+    BackHandler(onBack = ::requestClose)
 
     Box(
         modifier = Modifier
@@ -166,15 +173,15 @@ fun MixEditorScreen(
                 hasNextPair = currentPairIndex >= 0 && currentPairIndex + 2 < queueItems.size,
                 onPrevPair = {
                     val prev = currentPairIndex - 1
-                    if (prev >= 0) PcMix.open(queueItems[prev].id, queueItems[prev + 1].id)
+                    if (prev >= 0) unlessDirty { PcMix.open(queueItems[prev].id, queueItems[prev + 1].id) }
                 },
                 onNextPair = {
                     val nxt = currentPairIndex + 1
-                    if (nxt + 1 < queueItems.size) PcMix.open(queueItems[nxt].id, queueItems[nxt + 1].id)
+                    if (nxt + 1 < queueItems.size) unlessDirty { PcMix.open(queueItems[nxt].id, queueItems[nxt + 1].id) }
                 },
                 onCancel = ::requestClose,
                 onSave = {
-                    PcMix.save { ok, _ -> if (ok) onClose() }
+                    PcMix.save { ok, why -> if (ok) onClose() else saveProblem = why }
                 },
             )
 
@@ -264,21 +271,34 @@ fun MixEditorScreen(
             )
         }
 
-        // Discard confirmation
-        if (confirmDiscard) {
+        saveProblem?.let { why ->
             AlertDialog(
-                onDismissRequest = { confirmDiscard = false },
+                onDismissRequest = { saveProblem = null },
+                title = { Text(stringResource(R.string.mix_save_error), style = Expressive.title(18.sp)) },
+                text = {
+                    Text(
+                        if (why == "offline" || why.isEmpty()) stringResource(R.string.mix_save_error_body) else why,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = { TextButton(onClick = { saveProblem = null }) { Text(stringResource(R.string.mix_close)) } },
+            )
+        }
+
+        // Discard confirmation
+        afterDiscard?.let { then ->
+            AlertDialog(
+                onDismissRequest = { afterDiscard = null },
                 title = { Text(stringResource(R.string.mix_discard_title), style = Expressive.title(18.sp)) },
                 text = { Text(stringResource(R.string.mix_discard_body), style = MaterialTheme.typography.bodyMedium) },
                 confirmButton = {
                     TextButton(onClick = {
-                        confirmDiscard = false
-                        PcMix.close()
-                        onClose()
+                        afterDiscard = null
+                        then()
                     }) { Text(stringResource(R.string.mix_discard_confirm)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { confirmDiscard = false }) { Text(stringResource(R.string.mix_cancel)) }
+                    TextButton(onClick = { afterDiscard = null }) { Text(stringResource(R.string.mix_cancel)) }
                 },
             )
         }

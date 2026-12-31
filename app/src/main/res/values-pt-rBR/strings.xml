@@ -1375,6 +1375,8 @@
     <string name="mix_loading_short">Carregando…</string>
     <string name="mix_loading">Carregando transição…</string>
     <string name="mix_load_error">Não foi possível carregar a transição</string>
+    <string name="mix_save_error">Não deu para salvar a transição</string>
+    <string name="mix_save_error_body">Suas edições continuam aqui. Confira a conexão com o PC e salve de novo.</string>
     <string name="mix_length_bars">Duração em compassos</string>
     <string name="mix_bars_short">%1$d compassos</string>
     <string name="mix_loop">Loop</string>
