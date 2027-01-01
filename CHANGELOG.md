@@ -19,8 +19,6 @@
   as encrypted datagrams. Only what the network loses is sent again, and losses no longer slow
   the rest down. When a network lets no UDP through, the file continues over the connection it
   used before. On Linux it needs a link helper that announces `fileLaneUdp`.
-- **Web app (preview)** — The Linux shell serves ii tools to the browser of an iPhone, iPad or
-  other device.
 - **DJ mixer** — Edit the transitions between songs in ii Music from the phone. The lyrics of
   the full-screen player move in the shell's wave.
 - **Deck** — New tiles in four sizes, resized and dragged in edit mode.
