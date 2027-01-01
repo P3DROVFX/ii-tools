@@ -13,14 +13,16 @@ unsigned. Branch and pull request builds only upload test artifacts.
 
 Above the first `---`: the banner's words (`tools/make-release-banner.py`). A subtitle and up
 to six highlights as `icon | a few words`; an icon is a `rounded_<name>.xml` drawable of the
-app. Keep them short: what each one means, and the fixes, go in the release text. Below it:
-the release text, in Markdown. The workflow adds the banner on top and the install line and
-signing certificate at the end.
+app. After `fixes:`, a few fixes in two or three words each, on one line. Keep it all short:
+what each one means goes in the release text. Below it: the release text, in Markdown. The
+workflow adds the banner on top and the install line and signing certificate at the end.
 
 ```
 subtitle: Smooth Stream
 - bolt | Second Screen over UDP
 - speed | HEVC up to 120 Hz
+fixes:
+- Sound cuts
 ---
 **What this release is about**, in one sentence.
 

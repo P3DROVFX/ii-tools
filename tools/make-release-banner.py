@@ -50,6 +50,7 @@ TONAL = (50, 38, 84)            # secondary container
 TONAL_LIGHT = (150, 116, 250)
 TONAL_DOTS = (226, 214, 255)
 ON_TONAL = (244, 239, 255)
+ON_TONAL_SOFT = (214, 204, 240)
 INVERSE = (250, 247, 255)       # the one main action
 INVERSE_LIGHT = (160, 126, 248)
 INVERSE_DOTS = (96, 60, 190)
@@ -74,23 +75,26 @@ def app_version():
 
 
 def read_notes(version):
-    """The lines above the first `---`: `subtitle:` and up to six highlights as
-    `- icon | a few words` (the icon is optional). The rest belongs to the release text."""
+    """The lines above the first `---`: `subtitle:`, up to six highlights as
+    `- icon | a few words` (the icon is optional) and, after `fixes:`, a line of fixes."""
     path = NOTES / f"{version}.md"
     head, _, _ = path.read_text().partition("\n---")
-    subtitle, highlights = "", []
+    subtitle, highlights, fixes = "", [], []
+    group = highlights
     for line in head.splitlines():
         line = line.strip()
         if line.lower().startswith("subtitle:"):
             subtitle = line.split(":", 1)[1].strip()
+        elif line.lower() == "fixes:":
+            group = fixes
         elif line.startswith("- "):
             symbol, _, title = line[2:].rpartition("|")
-            highlights.append((symbol.strip(), title.strip()))
+            group.append((symbol.strip(), title.strip()))
     if not subtitle or not highlights:
         sys.exit(f"{path}: needs a 'subtitle:' line and '- ' highlights above '---'")
     if len(highlights) > 6:
         sys.exit(f"{path}: keep the banner to six highlights, not {len(highlights)}")
-    return subtitle, highlights
+    return subtitle, highlights, [title for _, title in fixes]
 
 
 # ── Light (neural.frag) ────────────────────────────────────────────────
@@ -257,7 +261,7 @@ def main():
     ap.add_argument("--out", default=None, help=f"defaults to {OUT.relative_to(ROOT)}/ii-tools-<version>.png")
     args = ap.parse_args()
     version = args.version or app_version()
-    subtitle, highlights = read_notes(version)
+    subtitle, highlights, fixes = read_notes(version)
 
     img = card()
     draw = ImageDraw.Draw(img)
@@ -278,7 +282,7 @@ def main():
 
     # The highlights, as buttons as wide as their words. The first is the main one.
     label, tall, gap = face(38 * S, wdth=112, wght=740, rond=100), 96 * S, 20 * S
-    x, y = m, 540 * S
+    x, y = m, 510 * S
     for i, (symbol, title) in enumerate(highlights):
         lead = 92 * S if symbol else 40 * S
         wide = lead + draw.textlength(title, font=label) + 42 * S
@@ -291,6 +295,19 @@ def main():
             icon(img, symbol, x + 56 * S, y + tall / 2, 46 * S, ON_INVERSE if first else LAVENDER)
         draw.text((x + lead, y + tall / 2 + S), title, font=label, fill=ON_INVERSE if first else ON_TONAL, anchor="lm")
         x += wide + gap
+
+    # The fixes, as one quiet line of plain text.
+    if fixes:
+        strong, plain = face(31 * S, wdth=112, wght=820, rond=100), face(31 * S, wdth=104, wght=500, rond=100)
+        x, y = m, y + tall + 62 * S
+        draw.text((x, y), "Fixed", font=strong, fill=WHITE, anchor="lm")
+        x += draw.textlength("Fixed", font=strong) + 32 * S
+        for text in fixes:
+            icon(img, "check", x + 15 * S, y, 34 * S, LAVENDER)
+            draw.text((x + 38 * S, y), text, font=plain, fill=ON_TONAL_SOFT, anchor="lm")
+            x += 38 * S + draw.textlength(text, font=plain) + 34 * S
+        if x - 34 * S > right:
+            sys.exit("the fixes don't fit on one line: use fewer or shorter ones")
 
     # Where to get it, and the version over the brighter pool.
     base = (H - 104) * S
