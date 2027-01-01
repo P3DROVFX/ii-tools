@@ -19,6 +19,10 @@ import javax.net.ssl.SSLSocketFactory
  * under the same pinned certificate, carrying 1 MiB blocks as they are: the network's
  * speed, and files up to [MAX_SIZE]. *Safe* keeps everything on the link's socket.
  *
+ * To a PC with the cap [UDP] a file goes as datagrams beside the lane instead ([UdpLane]),
+ * which keep the pace where TCP slows down for every packet the Wi-Fi loses. The lane is
+ * then the way to agree on them, and the way back when the network lets no UDP through.
+ *
  * Small files (under [MIN_SIZE]) stay on the link either way, where a second handshake
  * would cost more than it saves; a lane that cannot be opened falls back to the link.
  */
@@ -31,7 +35,17 @@ object FileLane {
     /** What the link's socket takes (the helper's `files::MAX_SIZE`). */
     const val LINK_MAX = 64L shl 20
     private const val BLOCK = 1 shl 20
+    /** The PC's cap for files as datagrams (the helper's and Windows' `lane_udp.rs`). */
+    const val UDP = "fileLaneUdp"
     private val MAGIC = "IIL1".toByteArray(Charsets.US_ASCII)
+    private val MAGIC_UDP = "IIU1".toByteArray(Charsets.US_ASCII)
+
+    /** A PC no datagram reached, and until when not to try again: finding out takes a moment. */
+    @Volatile private var noUdp: Pair<String, Long>? = null
+    private const val NO_UDP_NS = 600_000_000_000L
+
+    /** False for a while after a file for [host] found that its network lets no UDP through. */
+    fun udpReaches(host: String): Boolean = noUdp?.let { (at, until) -> at == host && System.nanoTime() - until < 0 } != true
 
     private val _fast = MutableStateFlow<Boolean?>(null)
     val fast: StateFlow<Boolean?> = _fast
@@ -51,13 +65,13 @@ object FileLane {
     enum class End { DONE, UNREACHED, BROKEN, READ }
 
     /** The lane for [token]: the magic in the clear, TLS pinned to [fingerprint], the token. */
-    private fun open(host: String, port: Int, ssl: SSLSocketFactory, token: String): SSLSocket {
+    private fun open(host: String, port: Int, ssl: SSLSocketFactory, token: String, magic: ByteArray = MAGIC): SSLSocket {
         val raw = Socket()
         try {
             raw.connect(InetSocketAddress(host, port), 4_000)
             // Twenty seconds without a byte: the phone walked out of the Wi-Fi.
             raw.soTimeout = 20_000
-            raw.getOutputStream().apply { write(MAGIC); flush() }
+            raw.getOutputStream().apply { write(magic); flush() }
             val tls = ssl.createSocket(raw, host, port, true) as SSLSocket
             tls.startHandshake()
             tls.outputStream.apply { write(hex(token)); flush() }
@@ -68,23 +82,25 @@ object FileLane {
         }
     }
 
-    /** Sends [size] bytes from [open] on the lane [token] opens. */
+    /** Sends [size] bytes from [open] on the lane [token] opens, as datagrams when [udp]. */
     fun upload(
         host: String,
         port: Int,
         ssl: SSLSocketFactory,
         token: String,
         size: Long,
+        udp: Boolean,
         open: () -> InputStream?,
         onProgress: (Float) -> Unit,
     ): End {
-        val sock = runCatching { open(host, port, ssl, token) }.getOrElse { e ->
+        val sock = runCatching { open(host, port, ssl, token, if (udp) MAGIC_UDP else MAGIC) }.getOrElse { e ->
             android.util.Log.w(TAG, "lane to $host:$port unreachable", e)
             return End.UNREACHED
         }
         return sock.use {
             val input = runCatching { open() }.getOrNull() ?: return End.READ
             input.use { stream ->
+                if (udp) return datagrams(host, sock, size, stream, onProgress)
                 val out = sock.outputStream
                 val buf = ByteArray(BLOCK)
                 var sent = 0L
@@ -112,6 +128,42 @@ object FileLane {
                 if (landed < 0) End.BROKEN else End.DONE
             }
         }
+    }
+
+    /** The file beside the lane [sock]; what UDP could not carry goes on the lane itself. */
+    private fun datagrams(host: String, sock: SSLSocket, size: Long, stream: InputStream, onProgress: (Float) -> Unit): End {
+        // Agreeing takes small messages both ways: Nagle would hold each for the other's answer.
+        sock.tcpNoDelay = true
+        val lane = UdpLane(sock.inetAddress, size) { onProgress(it.toFloat() / size) }
+        val offer = ByteArray(UdpLane.OFFER)
+        runCatching {
+            sock.outputStream.apply { write(byteArrayOf((lane.port shr 8).toByte(), lane.port.toByte())); flush() }
+            java.io.DataInputStream(sock.inputStream).readFully(offer)
+        }.onFailure { e ->
+            android.util.Log.w(TAG, "lane broke before its first datagram", e)
+            lane.close()
+            return End.BROKEN
+        }
+        // The PC's word that the file is on disk, or that it wants no more of it, can come any
+        // time: the lane is read while the datagrams go. They have their own timeouts.
+        sock.soTimeout = 0
+        var landed = -1
+        val status = kotlin.concurrent.thread(name = "lane-status", isDaemon = true) {
+            landed = runCatching { sock.inputStream.read() }.getOrDefault(-1)
+            lane.stop()
+        }
+        var end = lane.send(offer, stream)
+        android.util.Log.i(TAG, "lane over UDP: $end, ${lane.summary()}")
+        if (end == UdpLane.End.STALLED) {
+            if (!lane.reached) noUdp = host to System.nanoTime() + NO_UDP_NS
+            end = runCatching { lane.resume(sock.outputStream, stream) }.getOrElse { e ->
+                android.util.Log.w(TAG, "lane broke after UDP did", e)
+                return End.BROKEN
+            }
+        }
+        if (end == UdpLane.End.READ) return End.READ
+        status.join(20_000)
+        return if (landed < 0) End.BROKEN else End.DONE
     }
 
     /** Receives [inc] on the lane [token] opens. */

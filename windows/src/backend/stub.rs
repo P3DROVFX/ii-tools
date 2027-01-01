@@ -11,6 +11,9 @@ pub struct StubBackend {
     pub copied: Mutex<Option<String>>,
     media: Mutex<PcMediaState>,
     clips: Mutex<Vec<ClipHistoryItem>>,
+    /// The last file received, for the tests to compare.
+    #[cfg(test)]
+    pub received: Mutex<Vec<u8>>,
 }
 
 impl StubBackend {
@@ -64,6 +67,8 @@ impl StubBackend {
                 image: false,
                 pinned: false,
             }]),
+            #[cfg(test)]
+            received: Mutex::default(),
         }
     }
 }
@@ -243,6 +248,10 @@ impl PlatformBackend for StubBackend {
             "[stub] file received: purpose={purpose} target={target} name={name} path={}",
             path.display()
         );
+        #[cfg(test)]
+        {
+            *self.received.lock().unwrap() = std::fs::read(path).unwrap();
+        }
         let _ = std::fs::remove_file(path);
         Ok(())
     }

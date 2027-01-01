@@ -1083,6 +1083,9 @@ o gargalo era o WebSocket (máscara RFC 6455 byte a byte no celular, frames de 2
 - **Settings:** a linha *Transferência de arquivos* (Segura / Mais rápida, padrão Segura) fica em
   Settings → Conexão e na tela Enviar ao PC. Ela grava a mesma preferência e reenvia `caps`.
 - **Medir:** a vazão com e sem lane num vídeo de alguns GB, no 5 GHz.
+- **UDP:** do celular para um PC com a cap `fileLaneUdp`, o arquivo vai em datagramas ao lado da
+  lane (`UdpLane.kt` e `lane_udp.rs`, [protocolo e medições](docs/fast-lane-udp.md)). O host do
+  Windows já recebe. Faltam o helper do shell, o sentido PC → celular e medir no Wi-Fi.
 
 ### 5.32 Mirror por toque · **L** · proposta
 

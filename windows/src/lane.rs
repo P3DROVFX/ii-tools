@@ -4,10 +4,14 @@
 //! - Phone connects to the link TCP port, writes `IIL1` in the clear, then TLS 1.3.
 //! - Sends the 32-byte raw one-time token (issued via `{"t":"lane","id":N,"token":"<64 hex>"}`).
 //! - Streams raw file bytes in order; server writes 1 byte (`0` = landed, `1` = failed) before close.
+//!
+//! `IIU1` opens the same lane for a file that comes over UDP (`lane_udp.rs`,
+//! `docs/fast-lane-udp.md`); the TLS stream stays as its control channel and way back.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,6 +24,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::backend::PlatformBackend;
 use crate::identity::random_hex;
+use crate::lane_udp;
 use crate::protocol::CmdErr;
 
 pub const MAX_LANE_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
@@ -127,7 +132,7 @@ impl LaneRegistry {
     }
 }
 
-/// Handles a raw TCP connection that started with the 4-byte `IIL1` prefix.
+/// Handles a raw TCP connection that started with the 4-byte `IIL1` or `IIU1` prefix.
 pub async fn handle_lane_connection(
     mut stream: TcpStream,
     acceptor: TlsAcceptor,
@@ -138,10 +143,16 @@ pub async fn handle_lane_connection(
     if !matches!(
         tokio::time::timeout(READ_IDLE_TIMEOUT, stream.read_exact(&mut prefix)).await,
         Ok(Ok(_))
-    ) || &prefix != b"IIL1"
+    ) || !matches!(&prefix, b"IIL1" | b"IIU1")
     {
         return;
     }
+    let udp = &prefix == b"IIU1";
+    let Ok(phone) = stream.peer_addr() else {
+        return;
+    };
+    // Small messages both ways, which Nagle would hold back.
+    let _ = stream.set_nodelay(udp);
     let Ok(Ok(mut tls)) = tokio::time::timeout(READ_IDLE_TIMEOUT, acceptor.accept(stream)).await
     else {
         return;
@@ -166,7 +177,13 @@ pub async fn handle_lane_connection(
     let result = tokio::select! {
         biased;
         _ = offer.done.closed() => Err(CmdErr::Disabled),
-        result = receive_file_bytes(&mut tls, &offer.upload, backend.as_ref()) => result,
+        result = async {
+            if udp {
+                receive_datagrams(&mut tls, phone.ip(), &offer.upload, backend.as_ref()).await
+            } else {
+                receive_file_bytes(&mut tls, &offer.upload, backend.as_ref()).await
+            }
+        } => result,
     };
     let status_byte = if result.is_ok() { 0u8 } else { 1u8 };
     let _ = tls.write_all(&[status_byte]).await;
@@ -182,9 +199,19 @@ async fn receive_file_bytes(
     if backend.is_locked() {
         return Err(CmdErr::Locked);
     }
-    let mut file = File::create_new(&upload.part_path).map_err(|_| CmdErr::Write)?;
+    let file = File::create_new(&upload.part_path).map_err(|_| CmdErr::Write)?;
+    receive_rest(tls, file, upload.expected_size, upload, backend).await
+}
+
+/// The last `remaining` bytes of the file, in order on the lane itself.
+async fn receive_rest(
+    tls: &mut tokio_rustls::server::TlsStream<TcpStream>,
+    mut file: File,
+    mut remaining: u64,
+    upload: &Upload,
+    backend: &dyn PlatformBackend,
+) -> Result<(), CmdErr> {
     let mut buf = vec![0u8; 128 * 1024];
-    let mut remaining = upload.expected_size;
     while remaining > 0 {
         let len = buf.len().min(remaining as usize);
         let Ok(Ok(n)) = tokio::time::timeout(READ_IDLE_TIMEOUT, tls.read(&mut buf[..len])).await
@@ -202,6 +229,95 @@ async fn receive_file_bytes(
     }
     drop(file);
     upload.finish(backend)
+}
+
+/// Stops the datagrams' thread when the transfer is dropped (disabled, locked, unpaired).
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// `IIU1`: the phone's UDP port, our port and keys, then the file in datagrams. If the phone
+/// gives up on UDP it says from which byte the rest follows on the lane.
+async fn receive_datagrams(
+    tls: &mut tokio_rustls::server::TlsStream<TcpStream>,
+    phone: IpAddr,
+    upload: &Upload,
+    backend: &dyn PlatformBackend,
+) -> Result<(), CmdErr> {
+    if backend.is_locked() {
+        return Err(CmdErr::Locked);
+    }
+    let mut port = [0u8; 2];
+    let Ok(Ok(_)) = tokio::time::timeout(READ_IDLE_TIMEOUT, tls.read_exact(&mut port)).await else {
+        return Err(CmdErr::Write);
+    };
+    let file = File::create_new(&upload.part_path).map_err(|_| CmdErr::Write)?;
+    let lane = lane_udp::Lane::open(phone, u16::from_be_bytes(port))
+        .and_then(|lane| Ok((lane.offer()?, lane)));
+    // Port 0: no UDP here, the phone sends everything on the lane.
+    let offer = lane.as_ref().map_or([0; lane_udp::OFFER_LEN], |l| l.0);
+    tls.write_all(&offer).await.map_err(|_| CmdErr::Write)?;
+    tls.flush().await.map_err(|_| CmdErr::Write)?;
+
+    let mut resume = [0u8; 8];
+    let mut resumed = 0;
+    let (file, written) = match lane {
+        Err(_) => (file, 0),
+        Ok((_, lane)) => {
+            let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
+            let receiving = lane.receive(file, upload.expected_size, stop.0.clone());
+            tokio::pin!(receiving);
+            let landed = loop {
+                tokio::select! {
+                    landed = &mut receiving => break landed,
+                    read = tls.read(&mut resume[resumed..]), if resumed < resume.len() => match read {
+                        Ok(n) if n > 0 => {
+                            resumed += n;
+                            if resumed == resume.len() {
+                                stop.0.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        // The phone closed: nothing more will come either way.
+                        _ => return Err(CmdErr::Write),
+                    },
+                }
+            };
+            let landed = landed.map_err(|_| CmdErr::Write)?;
+            (landed.file, landed.written)
+        }
+    };
+    if backend.is_locked() {
+        return Err(CmdErr::Locked);
+    }
+    if written == upload.expected_size {
+        drop(file);
+        return upload.finish(backend);
+    }
+
+    let Ok(Ok(_)) =
+        tokio::time::timeout(READ_IDLE_TIMEOUT, tls.read_exact(&mut resume[resumed..])).await
+    else {
+        return Err(CmdErr::Write);
+    };
+    // The phone resumes from the last answer it heard, so some of it is here already.
+    let mut known = written
+        .checked_sub(u64::from_be_bytes(resume))
+        .ok_or(CmdErr::Write)?;
+    let mut skipped = vec![0u8; 64 * 1024];
+    while known > 0 {
+        let len = skipped.len().min(known as usize);
+        let Ok(Ok(n @ 1..)) =
+            tokio::time::timeout(READ_IDLE_TIMEOUT, tls.read(&mut skipped[..len])).await
+        else {
+            return Err(CmdErr::Write);
+        };
+        known -= n as u64;
+    }
+    receive_rest(tls, file, upload.expected_size - written, upload, backend).await
 }
 
 #[cfg(test)]
