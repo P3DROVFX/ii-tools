@@ -57,7 +57,8 @@ internal object AppIconCache {
 fun AppIcon(pkg: String, size: Dp = 40.dp) {
     val appCtx = LocalContext.current.applicationContext
     val cached = AppIconCache.get(pkg)
-    val loaded by produceState<Pair<String, ImageBitmap?>?>(initialValue = null, key1 = pkg) {
+    // A row kept across a background trim may lose a previously cached icon.
+    val loaded by produceState<Pair<String, ImageBitmap?>?>(initialValue = null, key1 = pkg, key2 = cached == null) {
         if (cached == null) {
             value = pkg to AppIconCache.load(pkg) {
                 appCtx.packageManager.getApplicationIcon(pkg).toBitmap(128, 128).asImageBitmap()
