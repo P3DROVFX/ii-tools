@@ -301,12 +301,10 @@ def main():
         strong, plain = face(31 * S, wdth=112, wght=820, rond=100), face(31 * S, wdth=104, wght=500, rond=100)
         x, y = m, y + tall + 62 * S
         draw.text((x, y), "Fixed", font=strong, fill=WHITE, anchor="lm")
-        x += draw.textlength("Fixed", font=strong) + 32 * S
-        for text in fixes:
-            icon(img, "check", x + 15 * S, y, 34 * S, LAVENDER)
-            draw.text((x + 38 * S, y), text, font=plain, fill=ON_TONAL_SOFT, anchor="lm")
-            x += 38 * S + draw.textlength(text, font=plain) + 34 * S
-        if x - 34 * S > right:
+        x += draw.textlength("Fixed", font=strong) + 22 * S
+        text = ", ".join(fixes)
+        draw.text((x, y), text, font=plain, fill=ON_TONAL_SOFT, anchor="lm")
+        if x + draw.textlength(text, font=plain) > right:
             sys.exit("the fixes don't fit on one line: use fewer or shorter ones")
 
     # Where to get it, and the version over the brighter pool.
