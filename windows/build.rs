@@ -1,15 +1,10 @@
-use std::{env, fs};
+use std::env;
 use winresource::{VersionInfo, WindowsResource};
 
 fn main() {
-    // A tag ships the same version across the phone, watch, host and desktop UI.
-    println!("cargo:rerun-if-changed=../app/build.gradle.kts");
-    let gradle = fs::read_to_string("../app/build.gradle.kts").expect("Android build file");
-    let version = gradle
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("versionName = \"")?.split('"').next())
-        .expect("Android versionName");
-    println!("cargo:rustc-env=II_VERSION={version}");
+    // Cargo.toml has the version of the host, the window and the installer.
+    let version = env::var("CARGO_PKG_VERSION").expect("package version");
+    println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -27,8 +22,8 @@ fn main() {
         .set("ProductName", "ii tools")
         .set("FileDescription", "ii tools")
         .set("OriginalFilename", "ii-tools-windows.exe")
-        .set("FileVersion", version)
-        .set("ProductVersion", version)
+        .set("FileVersion", &version)
+        .set("ProductVersion", &version)
         .set_version_info(VersionInfo::FILEVERSION, number)
         .set_version_info(VersionInfo::PRODUCTVERSION, number)
         .compile()

@@ -72,8 +72,8 @@ fn apply(state: &Arc<ServerState>, updates: &Updates, request: Request) -> std::
             state.changed();
         }
         Request::OpenUpdate => {
-            if let Some(version) = updates.available() {
-                let _ = state.backend.open_url(&update::page(&version));
+            if updates.available().is_some() {
+                let _ = state.backend.open_url(update::PAGE);
             }
         }
         Request::Dismiss { id, key } => {
@@ -147,7 +147,7 @@ fn snapshot(state: &ServerState, updates: &Updates, code: &mut PairingCode) -> V
         .map(|&f| json!({"key":f,"label":f.label(tray::pt()),"on":settings.enabled(f)}))
         .collect::<Vec<_>>();
     json!({
-        "name":state.name, "version":env!("II_VERSION"), "port":state.port,
+        "name":state.name, "version":env!("CARGO_PKG_VERSION"), "port":state.port,
         "fingerprint":state.identity.fingerprint, "devices":devices,
         "features":features, "startup":tray::startup(), "pairing":code.current(state),
         "update":updates.available(), "checkUpdates":updates.auto(),
@@ -237,7 +237,7 @@ pub async fn run(
     pair: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (send, mut actions) = mpsc::unbounded_channel();
-    let updates = Arc::new(Updates::load(&state.identity.state_dir, env!("II_VERSION")));
+    let updates = Arc::new(Updates::load(&state.identity.state_dir, env!("CARGO_PKG_VERSION")));
     tokio::spawn(check_updates(state.clone(), updates.clone()));
     let _tray = tray::start(state.settings.subscribe(), send.clone())?;
     if !background || pair {

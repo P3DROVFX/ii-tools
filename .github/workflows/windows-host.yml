@@ -11,7 +11,6 @@ on:
       - '.github/assets/ii-tools-squircle-512.png'
       - '.github/workflows/windows-host.yml'
       - '.github/workflows/release.yml'
-      - 'app/build.gradle.kts'
       - 'LICENSE'
   pull_request:
     paths: *windows-paths

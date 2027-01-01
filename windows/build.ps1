@@ -9,8 +9,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Push-Location $PSScriptRoot
 try {
-    $gradle = Get-Content '../app/build.gradle.kts' -Raw
-    if ($gradle -notmatch '(?m)^\s*versionName\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'Missing numeric Android versionName' }
+    $cargo = Get-Content 'Cargo.toml' -Raw
+    if ($cargo -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'Missing numeric version in Cargo.toml' }
     $version = $Matches[1]
     $baseName = "ii-tools-windows-$version"
     $targetArgs = @()

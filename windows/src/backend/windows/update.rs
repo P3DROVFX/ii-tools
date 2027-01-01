@@ -9,14 +9,14 @@ use windows::UI::Notifications::{
 };
 
 use crate::tray::local;
-use crate::update::{page, LATEST};
+use crate::update::{LATEST, PAGE};
 
 pub fn ask_github() -> windows::core::Result<String> {
     super::ensure_runtime();
     let client = HttpClient::new()?;
     let headers = client.DefaultRequestHeaders()?;
     // GitHub refuses requests without a user agent.
-    let agent = concat!("ii-tools/", env!("II_VERSION"));
+    let agent = concat!("ii-tools/", env!("CARGO_PKG_VERSION"));
     headers.TryAppendWithoutValidation(h!("User-Agent"), &HSTRING::from(agent))?;
     headers.TryAppendWithoutValidation(h!("Accept"), h!("application/vnd.github+json"))?;
     let answer = client.GetStringAsync(&Uri::CreateUri(&HSTRING::from(LATEST))?)?;
@@ -33,8 +33,7 @@ pub fn notify(version: &str) -> windows::core::Result<bool> {
         "Clique para abrir a página de download.",
     );
     let xml = format!(
-        r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>ii tools {version} {title}</text><text>{text}</text></binding></visual></toast>"#,
-        page(version)
+        r#"<toast activationType="protocol" launch="{PAGE}"><visual><binding template="ToastGeneric"><text>ii tools {version} {title}</text><text>{text}</text></binding></visual></toast>"#
     );
     let doc = XmlDocument::new()?;
     doc.LoadXml(&HSTRING::from(xml))?;

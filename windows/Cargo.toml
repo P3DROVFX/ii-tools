@@ -1,6 +1,7 @@
 [package]
 name = "ii-tools-windows"
-version = "0.1.0"
+# The Windows app's own version: the phone's is in app/build.gradle.kts.
+version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Windows 11 host daemon for ii tools (iilink/1): TLS WebSocket server, LAN discovery, and Win32/WinRT system integrations."

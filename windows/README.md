@@ -94,7 +94,7 @@ cargo test --locked
 
 Sem `-Installer` o script gera apenas o ZIP e os checksums. Os artefatos ficam
 em `target/dist`. A versão do host, da janela e dos arquivos vem de
-`app/build.gradle.kts`. O [CI do Windows](../.github/workflows/windows-host.yml)
+`windows/Cargo.toml` e não acompanha a do app Android. O [CI do Windows](../.github/workflows/windows-host.yml)
 executa os testes, compila o aplicativo e confere a abertura e o encerramento da
 janela pelo pacote portátil. O [fluxo de publicação](../.github/workflows/release.yml)
 usa os mesmos arquivos e verifica os checksums antes de publicar junto dos APKs.

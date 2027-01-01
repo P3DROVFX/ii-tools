@@ -25,16 +25,13 @@ fn name([major, minor, patch]: Version) -> String {
     format!("{major}.{minor}.{patch}")
 }
 
-/// The release's page, from its number alone: nothing in the answer is ever opened.
-pub fn page(version: &str) -> String {
-    format!("https://github.com/P3DROVFX/ii-tools/releases/tag/v{version}")
-}
+/// The page of the release `LATEST` describes: nothing in the answer is ever opened.
+pub const PAGE: &str = "https://github.com/P3DROVFX/ii-tools/releases/latest";
 
-/// The version of a release that has a Windows installer.
+/// The Windows version in a release, from its installer's name: the tag is the phone app's.
 fn released(answer: &str) -> Option<Version> {
     #[derive(Deserialize)]
     struct Release {
-        tag_name: String,
         #[serde(default)]
         draft: bool,
         #[serde(default)]
@@ -46,10 +43,13 @@ fn released(answer: &str) -> Option<Version> {
         name: String,
     }
     let release: Release = serde_json::from_str(answer).ok()?;
-    let version = version(release.tag_name.strip_prefix('v')?)?;
-    let setup = format!("ii-tools-windows-{}-x64-setup.exe", name(version));
-    (!release.draft && !release.prerelease && release.assets.iter().any(|a| a.name == setup))
-        .then_some(version)
+    if release.draft || release.prerelease {
+        return None;
+    }
+    release.assets.iter().find_map(|asset| {
+        let name = asset.name.strip_prefix("ii-tools-windows-")?;
+        version(name.strip_suffix("-x64-setup.exe")?)
+    })
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -170,7 +170,7 @@ mod tests {
         let updates = Updates::load(&dir, "1.9.2");
         assert!(updates.due(day));
 
-        let newer = release("v1.10.0", "ii-tools-windows-1.10.0-x64-setup.exe");
+        let newer = release("v2.3.0", "ii-tools-windows-1.10.0-x64-setup.exe");
         assert_eq!(updates.answered(&newer, day).as_deref(), Some("1.10.0"));
         // Windows didn't show it, so the next check brings it again.
         assert_eq!(updates.answered(&newer, day).as_deref(), Some("1.10.0"));
@@ -192,12 +192,13 @@ mod tests {
     #[test]
     fn other_answers_are_no_update() {
         let setup = "ii-tools-windows-2.0.0-x64-setup.exe";
-        assert_eq!(released(&release("v2.0.0", setup)), Some([2, 0, 0]));
+        // The phone app's tag has a number of its own.
+        assert_eq!(released(&release("v1.8.0", setup)), Some([2, 0, 0]));
         for answer in [
             release("v2.0.0", "ii-tools-wear.apk"),
-            release("v2.0.0-beta", setup),
-            release("2.0.0/../../x", setup),
-            release("v2.0", setup),
+            release("v2.0.0", "ii-tools-windows-2.0.0-x64.zip"),
+            release("v2.0.0", "ii-tools-windows-2.0.0-beta-x64-setup.exe"),
+            release("v2.0.0", "ii-tools-windows-2.0-x64-setup.exe"),
             release("v2.0.0", setup).replace("\"prerelease\":false", "\"prerelease\":true"),
             "{}".into(),
             "<html>".into(),
