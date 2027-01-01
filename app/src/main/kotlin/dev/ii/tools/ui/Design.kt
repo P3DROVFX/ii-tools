@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -205,9 +206,10 @@ fun ToolScaffold(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 32.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            content = content,
-        )
+            verticalArrangement = Arrangement.Top,
+        ) {
+            ToolListScope(this).content()
+        }
     }
 }
 
@@ -233,6 +235,9 @@ fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)?
     }
 }
 
+private val CardGroupSeam = 3.dp
+private val SectionSpacing = 12.dp
+
 /**
  * Rows that belong together: one shape, outer corners [Radius.row]. Each row clips itself
  * to [Radius.join], so the seams between rows round a little, as in the shell's lists.
@@ -241,9 +246,136 @@ fun SectionHeader(title: String, action: String? = null, onAction: (() -> Unit)?
 fun CardGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.row)),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(CardGroupSeam),
         content = content,
     )
+}
+
+/** Corner shape for item [index] in a virtualized card group of [count] rows. */
+fun cardGroupItemShape(index: Int, count: Int): RoundedCornerShape {
+    val isFirst = index == 0
+    val isLast = index == count - 1
+    return when {
+        isFirst && isLast -> RoundedCornerShape(Radius.row)
+        isFirst -> RoundedCornerShape(
+            topStart = Radius.row,
+            topEnd = Radius.row,
+            bottomStart = Radius.join,
+            bottomEnd = Radius.join,
+        )
+        isLast -> RoundedCornerShape(
+            topStart = Radius.join,
+            topEnd = Radius.join,
+            bottomStart = Radius.row,
+            bottomEnd = Radius.row,
+        )
+        else -> RoundedCornerShape(Radius.join)
+    }
+}
+
+/** Top spacing for item [index] in a virtualized card group inside [ToolScaffold]. */
+internal fun cardGroupItemTopSpacing(index: Int, hasPrecedingItems: Boolean): Dp = when {
+    index > 0 -> CardGroupSeam
+    hasPrecedingItems -> SectionSpacing
+    else -> 0.dp
+}
+
+/**
+ * [LazyListScope] wrapper used by [ToolScaffold] to preserve 12 dp inter-section spacing
+ * for standard items while letting [cardGroupItems] use 3 dp intra-group seams.
+ */
+internal class ToolListScope(private val delegate: LazyListScope) : LazyListScope by delegate {
+    private var hasItems = false
+
+    override fun item(
+        key: Any?,
+        contentType: Any?,
+        content: @Composable LazyItemScope.() -> Unit,
+    ) {
+        val topSpacing = if (hasItems) SectionSpacing else 0.dp
+        hasItems = true
+        delegate.item(key = key, contentType = contentType) {
+            if (topSpacing > 0.dp) {
+                Box(Modifier.padding(top = topSpacing)) { content() }
+            } else {
+                content()
+            }
+        }
+    }
+
+    override fun items(
+        count: Int,
+        key: ((index: Int) -> Any)?,
+        contentType: (index: Int) -> Any?,
+        itemContent: @Composable LazyItemScope.(index: Int) -> Unit,
+    ) {
+        if (count <= 0) return
+        val hadItemsBefore = hasItems
+        hasItems = true
+        delegate.items(count = count, key = key, contentType = contentType) { index ->
+            val topSpacing = if (index > 0 || hadItemsBefore) SectionSpacing else 0.dp
+            if (topSpacing > 0.dp) {
+                Box(Modifier.padding(top = topSpacing)) { itemContent(index) }
+            } else {
+                itemContent(index)
+            }
+        }
+    }
+
+    internal fun <T> emitCardGroupItems(
+        items: List<T>,
+        key: ((T) -> Any)?,
+        contentType: (T) -> Any?,
+        itemContent: @Composable LazyItemScope.(item: T, shape: Shape) -> Unit,
+    ) {
+        if (items.isEmpty()) return
+        val hadItemsBefore = hasItems
+        hasItems = true
+        val count = items.size
+        delegate.items(
+            count = count,
+            key = key?.let { keyFn -> { index -> keyFn(items[index]) } },
+            contentType = { index -> contentType(items[index]) },
+        ) { index ->
+            val topSpacing = cardGroupItemTopSpacing(index = index, hasPrecedingItems = hadItemsBefore)
+            val shape = cardGroupItemShape(index = index, count = count)
+            if (topSpacing > 0.dp) {
+                Box(Modifier.padding(top = topSpacing)) { itemContent(items[index], shape) }
+            } else {
+                itemContent(items[index], shape)
+            }
+        }
+    }
+}
+
+/**
+ * Virtualized equivalent of [CardGroup] for [ToolScaffold] / [LazyColumn]: emits keyed lazy
+ * items with position-aware corners ([Radius.row] outer, [Radius.join] inner) and 3 dp seams.
+ */
+fun <T> LazyListScope.cardGroupItems(
+    items: List<T>,
+    key: ((T) -> Any)? = null,
+    contentType: (T) -> Any? = { null },
+    itemContent: @Composable LazyItemScope.(item: T, shape: Shape) -> Unit,
+) {
+    if (items.isEmpty()) return
+    if (this is ToolListScope) {
+        emitCardGroupItems(items, key, contentType, itemContent)
+        return
+    }
+    val count = items.size
+    this.items(
+        count = count,
+        key = key?.let { keyFn -> { index -> keyFn(items[index]) } },
+        contentType = { index -> contentType(items[index]) },
+    ) { index ->
+        val shape = cardGroupItemShape(index = index, count = count)
+        if (index > 0) {
+            Box(Modifier.padding(top = CardGroupSeam)) { itemContent(items[index], shape) }
+        } else {
+            itemContent(items[index], shape)
+        }
+    }
 }
 
 /** Which scheme family tints a row's badge. All of them follow the wallpaper. */
@@ -458,6 +590,7 @@ fun SwitchRow(
     summary: String? = null,
     enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
+    shape: Shape = RoundedCornerShape(Radius.join),
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
@@ -471,7 +604,7 @@ fun SwitchRow(
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.join))
+            .clip(shape)
             .background(fill)
             .clickable(enabled = enabled) { toggle(!checked) }
             .alpha(if (enabled) 1f else 0.55f)
@@ -507,11 +640,15 @@ fun SwitchRow(
 
 /** A row with a body under it (rules, previews): same surface as a [ToolRow]. */
 @Composable
-fun ToolBlock(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun ToolBlock(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(Radius.join),
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.join))
+            .clip(shape)
             .background(Layer.pane)
             .padding(16.dp),
         content = content,

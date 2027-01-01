@@ -27,6 +27,7 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -94,13 +95,15 @@ fun LiveScreen(onBack: () -> Unit) {
 
         item { GroupHeader(stringResource(R.string.apps_title)) }
         item { Hint(stringResource(R.string.apps_hint)) }
-        item {
-            CardGroup {
-                if (ongoing.isEmpty()) {
+        if (ongoing.isEmpty()) {
+            item {
+                CardGroup {
                     ToolRow(title = stringResource(R.string.apps_empty), icon = R.drawable.rounded_notifications, tint = Tint.SECONDARY)
-                } else {
-                    ongoing.forEach { app -> AppRuleRow(app, modes[app.pkg] ?: RelayMode.AUTO) }
                 }
+            }
+        } else {
+            cardGroupItems(items = ongoing, key = { it.pkg }) { app, shape ->
+                AppRuleRow(app, modes[app.pkg] ?: RelayMode.AUTO, shape = shape)
             }
         }
     }
@@ -179,9 +182,13 @@ private fun LivePreviewCard(p: LivePayload) {
 /** One app with an ongoing notification and its Auto/Always/Never rule. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AppRuleRow(app: OngoingApp, mode: RelayMode) {
+private fun AppRuleRow(
+    app: OngoingApp,
+    mode: RelayMode,
+    shape: Shape = RoundedCornerShape(Radius.join),
+) {
     val ctx = LocalContext.current
-    ToolBlock {
+    ToolBlock(shape = shape) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             AppIcon(app.pkg)
             Column(Modifier.weight(1f)) {
