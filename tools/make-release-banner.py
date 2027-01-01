@@ -14,7 +14,6 @@ the version from `app/build.gradle.kts`. CI runs it for every release (release.y
 """
 import argparse
 import importlib.util
-import math
 import re
 import sys
 from pathlib import Path
@@ -51,7 +50,6 @@ TONAL = (50, 38, 84)            # secondary container
 TONAL_LIGHT = (150, 116, 250)
 TONAL_DOTS = (226, 214, 255)
 ON_TONAL = (244, 239, 255)
-ON_TONAL_SOFT = (205, 194, 232)
 INVERSE = (250, 247, 255)       # the one main action
 INVERSE_LIGHT = (160, 126, 248)
 INVERSE_DOTS = (96, 60, 190)
@@ -76,26 +74,23 @@ def app_version():
 
 
 def read_notes(version):
-    """The lines above the first `---`: `subtitle:`, what is new as `- icon | title | line`
-    (the title alone is enough) and, after `fixes:`, what was fixed."""
+    """The lines above the first `---`: `subtitle:` and up to six highlights as
+    `- icon | a few words` (the icon is optional). The rest belongs to the release text."""
     path = NOTES / f"{version}.md"
     head, _, _ = path.read_text().partition("\n---")
-    subtitle, new, fixes = "", [], []
-    group = new
+    subtitle, highlights = "", []
     for line in head.splitlines():
         line = line.strip()
         if line.lower().startswith("subtitle:"):
             subtitle = line.split(":", 1)[1].strip()
-        elif line.lower() == "fixes:":
-            group = fixes
         elif line.startswith("- "):
-            group.append([part.strip() for part in line[2:].split("|")])
-    if not subtitle or not new:
+            symbol, _, title = line[2:].rpartition("|")
+            highlights.append((symbol.strip(), title.strip()))
+    if not subtitle or not highlights:
         sys.exit(f"{path}: needs a 'subtitle:' line and '- ' highlights above '---'")
-    if len(new) > 6:
-        sys.exit(f"{path}: the banner has room for six highlights, not {len(new)}")
-    tiles = [(p[0], p[1], p[2] if len(p) > 2 else "") if len(p) > 1 else ("", p[0], "") for p in new]
-    return subtitle, tiles, [p[0] for p in fixes]
+    if len(highlights) > 6:
+        sys.exit(f"{path}: keep the banner to six highlights, not {len(highlights)}")
+    return subtitle, highlights
 
 
 # ── Light (neural.frag) ────────────────────────────────────────────────
@@ -262,14 +257,14 @@ def main():
     ap.add_argument("--out", default=None, help=f"defaults to {OUT.relative_to(ROOT)}/ii-tools-<version>.png")
     args = ap.parse_args()
     version = args.version or app_version()
-    subtitle, tiles, fixes = read_notes(version)
+    subtitle, highlights = read_notes(version)
 
     img = card()
     draw = ImageDraw.Draw(img)
     m, right = 92 * S, (W - 92) * S
 
     # The mark: the app's icon on a lit cookie.
-    r, cx, cy = 150 * S, right - 142 * S, 206 * S
+    r, cx, cy = 176 * S, right - 168 * S, 250 * S
     control(img, (cx - r, cy - r, cx + r, cy + r), (0.10, 0.80, 0.90, 0.30), surface=LAVENDER, light=(140, 104, 246),
             dots=INVERSE, shape=cookie, diffusion=0.9, emphasis=0.4, reach=90.0)
     logo = Image.open(LOGO).convert("RGBA").resize((round(r * 1.12),) * 2, Image.LANCZOS)
@@ -278,63 +273,30 @@ def main():
     logo.putalpha(mask)
     img.alpha_composite(logo, (round(cx - logo.width / 2), round(cy - logo.height / 2)))
 
-    draw.text((m - 6 * S, 84 * S), "ii-tools", font=face(172 * S, wdth=118, wght=880, rond=100), fill=WHITE, anchor="lt")
-    draw.text((m, 272 * S), subtitle, font=fitted(draw, subtitle, cx - r * 1.2 - m, 84 * S, wdth=145, wght=240), fill=WHITE, anchor="lt")
+    draw.text((m - 6 * S, 112 * S), "ii-tools", font=face(208 * S, wdth=120, wght=880, rond=100), fill=WHITE, anchor="lt")
+    draw.text((m, 340 * S), subtitle, font=fitted(draw, subtitle, cx - r * 1.2 - m, 100 * S, wdth=145, wght=240), fill=WHITE, anchor="lt")
 
-    # What is new: lit tiles, three to a row.
-    gap, tile_h, y = 18 * S, 142 * S, 394 * S
-    tile_w = (right - m - 2 * gap) / 3
-    for i, (symbol, title, line) in enumerate(tiles):
-        x, top = m + (i % 3) * (tile_w + gap), y + (i // 3) * (tile_h + gap)
+    # The highlights, as buttons as wide as their words. The first is the main one.
+    label, tall, gap = face(38 * S, wdth=112, wght=740, rond=100), 96 * S, 20 * S
+    x, y = m, 540 * S
+    for i, (symbol, title) in enumerate(highlights):
+        lead = 92 * S if symbol else 40 * S
+        wide = lead + draw.textlength(title, font=label) + 42 * S
+        if x + wide > right:
+            x, y = m, y + tall + gap
         first = i == 0
-        tones = dict(surface=INVERSE, light=INVERSE_LIGHT, dots=INVERSE_DOTS, emphasis=0.5) if first else {}
-        control(img, (x, top, x + tile_w, top + tile_h), LIGHTS[i], radius=44 * S, **tones)
-        tx, mid = x + 34 * S, top + tile_h / 2
+        tones = dict(surface=INVERSE, light=INVERSE_LIGHT, dots=INVERSE_DOTS, emphasis=0.4) if first else {}
+        control(img, (x, y, x + wide, y + tall), LIGHTS[i], reach=34.0, **tones)
         if symbol:
-            icon(img, symbol, tx + 27 * S, mid, 58 * S, ON_INVERSE if first else LAVENDER)
-            tx += 78 * S
-        room = x + tile_w - 28 * S - tx
-        strong, soft = (ON_INVERSE, (104, 78, 168)) if first else (ON_TONAL, ON_TONAL_SOFT)
-        draw.text((tx, mid - (21 * S if line else 0)), title, fill=strong, anchor="lm",
-                  font=fitted(draw, title, room, 36 * S, wdth=112, wght=780, rond=100))
-        if line:
-            draw.text((tx, mid + 24 * S), line, fill=soft, anchor="lm",
-                      font=fitted(draw, line, room, 27 * S, wdth=100, wght=480, rond=100))
-    y += math.ceil(len(tiles) / 3) * (tile_h + gap) + 24 * S
+            icon(img, symbol, x + 56 * S, y + tall / 2, 46 * S, ON_INVERSE if first else LAVENDER)
+        draw.text((x + lead, y + tall / 2 + S), title, font=label, fill=ON_INVERSE if first else ON_TONAL, anchor="lm")
+        x += wide + gap
 
-    # The version, large in the corner over the brighter pool, and where to get it.
-    big = face(168 * S, wdth=125, wght=880, rond=100)
-    base = (H - 142) * S
-    lit_text(img, (right, base), "v" + version, big, "rs")
-    col = right - draw.textlength("v" + version, font=big) - 56 * S
-    ay, ax = (H - 82) * S, right - 4 * S
-    draw.line((ax - 32 * S, ay - 12 * S, ax, ay - 12 * S), fill=WHITE, width=4 * S)
-    draw.line((ax - 13 * S, ay - 24 * S, ax, ay - 12 * S, ax - 13 * S, ay), fill=WHITE, width=4 * S, joint="curve")
-    draw.text((ax - 48 * S, ay), "Update in the app or on GitHub", font=face(33 * S, wdth=118, wght=540, rond=100), fill=WHITE, anchor="rs")
-
-    # What was fixed: quiet pills, in the column left of the version.
-    foot_y = (H - 82 - 66) * S
-    if fixes:
-        label, pill = face(34 * S, wdth=112, wght=820, rond=100), face(27 * S, wdth=102, wght=560, rond=100)
-        ph, x = 58 * S, m
-        draw.text((x, y + ph / 2), "Fixed", font=label, fill=WHITE, anchor="lm")
-        x += draw.textlength("Fixed", font=label) + 24 * S
-        for text in fixes:
-            pw = 56 * S + draw.textlength(text, font=pill) + 24 * S
-            if x + pw > col:
-                x, y = m, y + ph + 12 * S
-            draw.rounded_rectangle((x, y, x + pw, y + ph), ph / 2, fill=(43, 33, 72))
-            icon(img, "check_circle", x + 32 * S, y + ph / 2, 32 * S, LAVENDER)
-            draw.text((x + 56 * S, y + ph / 2 + S), text, font=pill, fill=ON_TONAL, anchor="lm")
-            x += pw + 12 * S
-        if y + ph > foot_y - 14 * S:
-            sys.exit("the fixes don't fit above the link: use fewer or shorter ones")
-
-    link = face(31 * S, wdth=118, wght=600, rond=100)
-    fw = 66 * S + draw.textlength(FOOTER, font=link) + 34 * S
-    control(img, (m, foot_y, m + fw, foot_y + 66 * S), (0.01, 0.75, 0.99, 0.35), reach=22.0)
-    icon(img, "link", m + 40 * S, foot_y + 33 * S, 38 * S, LAVENDER)
-    draw.text((m + 68 * S, foot_y + 34 * S), FOOTER, font=link, fill=ON_TONAL, anchor="lm")
+    # Where to get it, and the version over the brighter pool.
+    base = (H - 104) * S
+    lit_text(img, (right, base), "v" + version, face(190 * S, wdth=125, wght=880, rond=100), "rs")
+    icon(img, "link", m + 20 * S, base - 14 * S, 42 * S, LAVENDER)
+    draw.text((m + 54 * S, base), FOOTER, font=face(36 * S, wdth=118, wght=560, rond=100), fill=ON_TONAL, anchor="ls")
 
     out = img.resize((W, H), Image.LANCZOS).convert("RGB")
     path = Path(args.out) if args.out else OUT / f"ii-tools-{version}.png"
