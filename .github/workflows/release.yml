@@ -4,7 +4,8 @@
 #   git tag v1.4.0 && git push origin v1.4.0
 #
 # This publishes the signed APKs, Windows packages, checksums and banner together. The tag
-# must match versionName. Secrets: II_KEYSTORE_BASE64 (the release keystore, base64),
+# must match versionName; the Windows packages carry the version in windows/Cargo.toml.
+# Secrets: II_KEYSTORE_BASE64 (the release keystore, base64),
 # II_KEYSTORE_PASSWORD, II_KEY_ALIAS, II_KEY_PASSWORD. Without them, or with an APK signed by
 # any other key, it stops before publishing: a release under another key could not update
 # installed apps.
@@ -58,7 +59,14 @@ jobs:
             echo "::error::.github/releases/$version.md is missing"
             exit 1
           fi
+          # The Windows app has a version of its own.
+          windows=$(sed -nE 's/^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' windows/Cargo.toml | head -n 1)
+          if [[ -z "$windows" ]]; then
+            echo "::error::no version in windows/Cargo.toml"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v5
         with:
@@ -66,11 +74,11 @@ jobs:
 
       - name: Check Windows packages
         env:
-          V: ${{ steps.v.outputs.version }}
+          W: ${{ steps.v.outputs.windows }}
         run: |
-          test -s "ii-tools-windows-$V-x64-setup.exe"
-          test -s "ii-tools-windows-$V-x64.zip"
-          sha256sum --check --strict "ii-tools-windows-$V-SHA256SUMS.txt"
+          test -s "ii-tools-windows-$W-x64-setup.exe"
+          test -s "ii-tools-windows-$W-x64.zip"
+          sha256sum --check --strict "ii-tools-windows-$W-SHA256SUMS.txt"
 
       - name: Signing key
         env:
@@ -140,13 +148,14 @@ jobs:
 
       - name: Draw the banner
         run: |
-          pip install --quiet numpy pillow
+          pip install --quiet numpy pillow fonttools
           python3 tools/make-release-banner.py --out "ii-tools-${{ steps.v.outputs.version }}-banner.png"
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ steps.v.outputs.version }}
+          W: ${{ steps.v.outputs.windows }}
         run: |
           repo="${{ github.repository }}"
           # The fingerprint as the README prints it: upper case, colon separated.
@@ -161,12 +170,12 @@ jobs:
             echo
             echo "Android signing certificate SHA-256: \`$cert\`"
             echo
-            echo "**Windows 11 x64:** run \`ii-tools-windows-$V-x64-setup.exe\` or extract the entire \`ii-tools-windows-$V-x64.zip\` and open \`ii-tools-windows.exe\`. [Setup and pairing](https://github.com/$repo/tree/v$V/windows). Windows builds are unsigned. Verify their downloads with \`ii-tools-windows-$V-SHA256SUMS.txt\`."
+            echo "**ii tools for Windows $W (Windows 11 x64):** run \`ii-tools-windows-$W-x64-setup.exe\` or extract the entire \`ii-tools-windows-$W-x64.zip\` and open \`ii-tools-windows.exe\`. [Setup and pairing](https://github.com/$repo/tree/v$V/windows). Windows builds are unsigned. Verify their downloads with \`ii-tools-windows-$W-SHA256SUMS.txt\`."
           } > notes.md
           gh release create "v$V" \
             --verify-tag \
             --title "ii tools $V" \
             --notes-file notes.md \
             "ii-tools-$V.apk" "ii-tools-wear-$V.apk" "ii-tools-$V-banner.png" \
-            "ii-tools-windows-$V-x64-setup.exe" "ii-tools-windows-$V-x64.zip" \
-            "ii-tools-windows-$V-SHA256SUMS.txt"
+            "ii-tools-windows-$W-x64-setup.exe" "ii-tools-windows-$W-x64.zip" \
+            "ii-tools-windows-$W-SHA256SUMS.txt"

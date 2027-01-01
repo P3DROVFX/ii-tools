@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0
 
 - **The link no longer drops about 30 and 90 s after the PC's shell starts.** The PC announces
   that it is up to the whole network while any paired phone is away, and a phone already
@@ -18,9 +18,17 @@
 - **Faster transfers over UDP** — With *Faster* on, files of 1 MB and up go to the Windows app
   as encrypted datagrams. Only what the network loses is sent again, and losses no longer slow
   the rest down. When a network lets no UDP through, the file continues over the connection it
-  used before. The Linux shell keeps the TCP lane until its helper announces `fileLaneUdp`.
-- **Downloads** — Tagged releases include the Windows installer, portable ZIP and
-  SHA-256 checksums alongside both signed Android APKs.
+  used before. On Linux it needs a link helper that announces `fileLaneUdp`.
+- **Web app (preview)** — The Linux shell serves ii tools to the browser of an iPhone, iPad or
+  other device.
+- **DJ mixer** — Edit the transitions between songs in ii Music from the phone. The lyrics of
+  the full-screen player move in the shell's wave.
+- **Deck** — New tiles in four sizes, resized and dragged in edit mode.
+- **Live sports on Samsung** — Now Bar matches carry the score, also when tied, and the crests.
+  Relays with nothing to show are dropped.
+- **App icons** load in the background in long lists, and are freed when the app is hidden.
+- **Windows app 1.0.0** — It has its own version, in `windows/Cargo.toml`. Releases include its
+  installer, portable ZIP and SHA-256 checksums alongside both signed Android APKs.
 
 ## 1.7.2
 
