@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The link no longer drops about 30 and 90 s after the PC's shell starts.** The PC announces
+  that it is up to the whole network while any paired phone is away, and a phone already
+  connected took that for a dead socket and closed it, stopping the mirror, the microphone or a
+  file on its way. It now asks the PC first and reconnects only when nothing answers.
 - **The phone's wallpaper on the PC** — *Show my wallpaper on the PC* (Settings and Wallpaper,
   off by default) sends a small copy of the home and lock wallpapers to the paired Linux
   shells that draw the phone (`phoneWall`), again only when they change.

@@ -221,6 +221,10 @@ internal class PcLink(pc: PairedPc?) {
     @Volatile var quietUntil = 0L
     /** When the socket came up (elapsedRealtime), to tell a stale one from a fresh one. */
     @Volatile var upAt = 0L
+    /** When anything last came over the socket (elapsedRealtime): what [LinkHub.onPcUp] checks. */
+    @Volatile var heardAt = 0L
+    /** A check of the socket is running ([LinkHub.onPcUp]). */
+    val checking = java.util.concurrent.atomic.AtomicBoolean(false)
     val pending = ConcurrentHashMap<Int, CompletableDeferred<String?>>()
     /** Uploads waiting for the lane token the PC answers their header with ([FileLane]). */
     val lanes = ConcurrentHashMap<Int, CompletableDeferred<String>>()
@@ -261,6 +265,8 @@ object LinkHub {
     private const val BACKGROUND_GRACE_MS = 30_000L
     /** After a call: long enough for the PC to see the end and a call back. */
     private const val HOLD_GRACE_MS = 10_000L
+    /** How long a PC that says it is up has to answer on a socket it may have lost. */
+    private const val CHECK_MS = 8_000L
     private const val BURST_MS = 120_000L
     private const val STAY_PREFS = "link"
     private const val STAY = "stayConnected"
@@ -989,13 +995,34 @@ object LinkHub {
      */
     fun onPcUp(fingerprint: String) {
         val link = links.value.firstOrNull { it.key == fingerprint } ?: return
-        // The PC announces only to phones it has no socket from: one here is dead (the PC
-        // lost power or its helper restarted without closing it). Unless it is brand new
-        // and crossed the announcement on the way.
-        link.socket?.let { ws ->
-            if (android.os.SystemClock.elapsedRealtime() - link.upAt < 10_000) return
-            ws.cancel()
+        // A socket here may be dead: the PC lost power, or its helper restarted without
+        // closing it. Or fine: the announcement is a broadcast, sent while *any* phone paired
+        // with that PC is away. So it is asked first, and dropped only if the PC says nothing.
+        val ws = link.socket
+        if (ws == null) {
+            reconnectNow(link)
+        } else if (link.checking.compareAndSet(false, true)) {
+            scope.launch {
+                try {
+                    val asked = android.os.SystemClock.elapsedRealtime()
+                    if (asked - link.upAt < 10_000) return@launch // brand new
+                    ws.send(JSONObject().put("t", "ping").put("id", nextId.getAndIncrement()).toString())
+                    val alive = withTimeoutOrNull(CHECK_MS) {
+                        while (link.heardAt < asked && link.socket === ws) delay(200)
+                    } != null
+                    if (!alive && link.socket === ws) {
+                        dev.ii.tools.diag.AppLog.w("IiLink", "the PC is up again and this socket is silent: dropping it")
+                        ws.cancel()
+                        reconnectNow(link)
+                    }
+                } finally {
+                    link.checking.set(false)
+                }
+            }
         }
+    }
+
+    private fun reconnectNow(link: PcLink) {
         link.quietUntil = 0L
         networkEpoch.value++
         ensureSession(link)
@@ -2298,6 +2325,7 @@ object LinkHub {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                link.heardAt = android.os.SystemClock.elapsedRealtime()
                 val m = runCatching { JSONObject(text) }.getOrNull() ?: return
                 if (!first.isCompleted) {
                     first.complete(m)
@@ -2309,6 +2337,7 @@ object LinkHub {
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                link.heardAt = android.os.SystemClock.elapsedRealtime()
                 receiveChunk(link, bytes.toByteArray())
             }
 
