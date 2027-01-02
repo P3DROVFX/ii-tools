@@ -1,7 +1,9 @@
+using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -37,7 +39,13 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TopBar);
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        if (AppWindowTitleBar.IsCustomizationSupported())
+            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        // Mica needs Windows 11. Windows 10 falls back to Acrylic when supported.
+        if (MicaController.IsSupported())
+            SystemBackdrop = new MicaBackdrop();
+        else if (DesktopAcrylicController.IsSupported())
+            SystemBackdrop = new DesktopAcrylicBackdrop();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "ii-tools.ico"));
 
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
@@ -120,8 +128,9 @@ public sealed partial class MainWindow : Window
         {
             if (before == null)
             {
+                var os = Environment.OSVersion.Version.Build >= 22000 ? "Windows 11" : "Windows 10";
                 VersionLabel.Text = $"ii tools  {next.Version}";
-                Address.Text = $"{next.Name}  ·  Windows 11  ·  {Strings.Port} {next.Port}";
+                Address.Text = $"{next.Name}  ·  {os}  ·  {Strings.Port} {next.Port}";
                 PcNameValue.Text = next.Name;
                 PortValue.Text = next.Port.ToString();
                 Fingerprint.Text = next.Fingerprint;

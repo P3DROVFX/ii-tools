@@ -26,7 +26,7 @@
 
 <br>
 
-Connect your Android phone to [**Windows 11**](windows/README.md) or the
+Connect your Android phone to [**Windows 10 or 11**](windows/README.md) or the
 [**ii** Quickshell desktop](https://github.com/P3DROVFX/ii-p3drovfx) over an encrypted
 **ii link**. You can pair more than one PC and switch between them in the app.
 The Linux shell also serves a [web app for iPhone, iPad and other devices](#web-app-iphone-ipad-and-other-devices).
@@ -49,7 +49,7 @@ routines, presets, a small touchpad, the slide clicker, the deck's first keys an
 
 ## Install
 
-Use an Android 12+ phone and a PC on the same network. Choose **Windows 11 x64**
+Use an Android 12+ phone and a PC on the same network. Choose **Windows 10 (1809+) or 11 x64**
 or the [ii-p3drovfx shell](https://github.com/P3DROVFX/ii-p3drovfx) on Linux
 (`dev` branch). The Linux shell also supports Tailscale and USB with USB debugging.
 The QR scanner uses Google Play services. You can also use the phone camera.
@@ -62,7 +62,7 @@ The QR scanner uses Google Play services. You can also use the phone camera.
    (`apksigner verify --print-certs ii-tools-<version>.apk`).
 2. **Open pairing on the PC.** The link uses TCP port `47210` by default and UDP on
    the same port for discovery.
-   - **Windows 11** — Run `ii-tools-windows-<version>-x64-setup.exe` or extract the entire
+   - **Windows 10 / 11** — Run `ii-tools-windows-<version>-x64-setup.exe` or extract the entire
      `ii-tools-windows-<version>-x64.zip` and launch `ii-tools-windows.exe`. Choose
      *Pair a phone*. Allow Windows Firewall access on your private network if prompted.
      Windows packages are unsigned. Check their SHA-256 against

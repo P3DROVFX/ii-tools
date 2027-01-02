@@ -54,7 +54,7 @@ use std::ffi::c_void;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
     ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HICON, ICONINFO,
@@ -146,6 +146,8 @@ impl Desktop {
 
 impl FrameSource for Desktop {
     fn capture(&mut self) -> Result<&[u8], String> {
+        // No CAPTUREBLT: it makes the real mouse pointer flicker, and with the desktop
+        // compositor SRCCOPY already includes layered windows.
         unsafe {
             let w = GetSystemMetrics(SM_CXSCREEN);
             let h = GetSystemMetrics(SM_CYSCREEN);
@@ -162,7 +164,7 @@ impl FrameSource for Desktop {
                     self.screen,
                     0,
                     0,
-                    SRCCOPY | CAPTUREBLT,
+                    SRCCOPY,
                 )
                 .map_err(|err| err.to_string())?;
             } else if !StretchBlt(
@@ -176,7 +178,7 @@ impl FrameSource for Desktop {
                 0,
                 w,
                 h,
-                SRCCOPY | CAPTUREBLT,
+                SRCCOPY,
             )
             .as_bool()
             {

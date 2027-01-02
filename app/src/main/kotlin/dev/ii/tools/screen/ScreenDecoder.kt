@@ -110,7 +110,15 @@ class ScreenDecoder(
         val idx = inputs.poll(if (isCritical) 2500L else 1000L, TimeUnit.MILLISECONDS)
         if (idx == null) {
             if (isCritical && !closed) {
-                synchronized(this) { needsRecreate = true }
+                val curTier = synchronized(this) {
+                    val before = tier
+                    needsRecreate = true
+                    // A codec that never showed a frame gets the next one down.
+                    if (!decodedAny && tier < MAX_TIER) tier += 1
+                    before
+                }
+                Log.w(StreamMetrics.TAG, "no input buffer for kind=$kind (tier=$curTier decoded=$decodedAny)")
+                AppLog.w("SecondScreen", "no input buffer for kind=$kind (tier=$curTier decoded=$decodedAny)")
                 return false
             }
             return true
@@ -146,24 +154,15 @@ class ScreenDecoder(
         while (!closed) {
             val currentTier = synchronized(this) { tier }
             try {
-                val created = createCodec(currentTier)
-                val stale = synchronized(this) {
-                    if (closed) {
-                        true
-                    } else {
-                        codec = created
-                        false
-                    }
-                }
-                if (stale) {
-                    releaseCodec(created)
-                    return false
-                }
-                return true
+                // createCodec publishes `codec` before start(), so stop() owns releasing it once active.
+                if (createCodec(currentTier) == null) return false
+                return !closed
             } catch (e: Exception) {
                 AppLog.w("SecondScreen", "decoder init failed (mime=$mime tier=$currentTier): ${e.javaClass.simpleName}: ${e.message}")
                 val canRetry = synchronized(this) {
-                    if (tier < MAX_TIER) {
+                    if (closed) {
+                        false
+                    } else if (tier < MAX_TIER) {
                         tier += 1
                         true
                     } else {
@@ -179,9 +178,10 @@ class ScreenDecoder(
         return false
     }
 
-    private fun createCodec(codecTier: Int): MediaCodec {
+    private fun createCodec(codecTier: Int): MediaCodec? {
         val name = if (codecTier == TIER_SW) pickSwDecoder(mime) else pickDecoder(mime)
         val c = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(mime)
+        var published = false
         try {
             val actualName = c.name
             val isQualcomm = actualName.contains("qti", ignoreCase = true) || actualName.contains("qcom", ignoreCase = true)
@@ -211,6 +211,7 @@ class ScreenDecoder(
                 override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                     val first = !decodedAny
                     decodedAny = true
+                    if (first) Log.i(StreamMetrics.TAG, "first frame decoded (tier=$codecTier)")
                     if (first) onFirstFrame?.invoke()
                     // Decoded: the last exact time on this side (the QTI decoder's render callback
                     // reports the pts, not when the frame was shown).
@@ -246,10 +247,34 @@ class ScreenDecoder(
                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
             }, Handler(codecThread.looper))
             c.configure(format, surface, null, 0)
+            // Current before start(): its first input buffers can reach codecThread before this
+            // returns, and a buffer offered by a codec that is not current yet is lost for good.
+            val active = synchronized(this) {
+                if (closed) {
+                    false
+                } else {
+                    codec = c
+                    published = true
+                    true
+                }
+            }
+            if (!active) {
+                runCatching { c.release() }
+                return null
+            }
             c.start()
             return c
         } catch (e: Exception) {
-            runCatching { c.release() }
+            val owned = synchronized(this) {
+                if (codec === c) {
+                    codec = null
+                    inputs.clear()
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!published || owned) runCatching { c.release() }
             throw e
         }
     }

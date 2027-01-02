@@ -159,8 +159,8 @@ fn check_exit(status: ExitStatus) -> std::io::Result<()> {
         return Ok(());
     }
     let message = tray::local(
-        "The WinUI 3 window could not run. Use Windows 11 x64 and the complete ii tools package.",
-        "Não foi possível executar a janela WinUI 3. Use o Windows 11 x64 e o pacote completo do ii tools.",
+        "The WinUI 3 window could not run. Use Windows 10 (1809+) or 11 x64 and the complete ii tools package.",
+        "Não foi possível executar a janela WinUI 3. Use o Windows 10 (1809+) ou 11 x64 e o pacote completo do ii tools.",
     );
     Err(std::io::Error::other(format!("{message}\n\n{status}")))
 }

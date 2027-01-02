@@ -1,4 +1,4 @@
-# ii tools para Windows 11
+# ii tools para Windows 10 e 11
 
 Conecte um celular Android ao Windows pelo **ii link**. O aplicativo usa a mesma
 conta de usuário do Windows, sem serviço de sistema ou conta externa. O relógio
@@ -8,7 +8,7 @@ Wear OS se comunica com o PC por meio do celular.
 
 1. Na [página de versões](https://github.com/P3DROVFX/ii-tools/releases), escolha
    o instalador `ii-tools-windows-<versão>-x64-setup.exe` ou o pacote portátil
-   `ii-tools-windows-<versão>-x64.zip`. Use Windows 11 x64 e Android 12 ou superior.
+   `ii-tools-windows-<versão>-x64.zip`. Use Windows 10 (1809 ou mais novo) ou 11 x64 e Android 12 ou superior.
    O pacote portátil precisa da pasta `ui` junto de `ii-tools-windows.exe`.
 2. Abra **ii tools** no menu Iniciar ou execute `ii-tools-windows.exe`. Clique em
    **Parear celular**. Se o Windows pedir acesso à rede, permita na rede privada.
@@ -28,7 +28,7 @@ linha correspondente de `ii-tools-windows-<versão>-SHA256SUMS.txt` da versão.
 ## Janela e bandeja
 
 A janela WinUI 3 acompanha o tema claro, escuro ou de alto contraste do Windows,
-com fundo Mica e controles Fluent nativos.
+com fundo Mica (Acrylic no Windows 10) e controles Fluent nativos.
 Em **Início** ficam a conexão, a bateria, a rede, o reprodutor de mídia, as
 atividades ao vivo e as notificações recentes do celular selecionado.
 **Notificações** abre a lista completa recebida. Dispensar um item pelo aplicativo
@@ -80,7 +80,7 @@ perfil Windows. O aplicativo web é servido pelo shell Linux.
 
 ## Compilar
 
-No Windows 11 x64, use o Rust estável para MSVC, Visual Studio Build Tools com
+No Windows 10 ou 11 x64, use o Rust estável para MSVC, Visual Studio Build Tools com
 C++ e Windows SDK, .NET SDK 10, PowerShell 7 e NASM no PATH para as otimizações
 do OpenH264. A janela WinUI 3 é empacotada de forma autocontida com .NET 10 e
 Windows App SDK. Para o instalador, use Inno Setup 6 com o idioma português brasileiro.
