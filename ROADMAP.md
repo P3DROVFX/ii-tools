@@ -14,7 +14,7 @@ Dentro de cada fase, as features estão em ordem de prioridade. Esforço: **XS**
 
 ---
 
-## Windows 11 x64
+## Windows 10 e 11 x64
 
 O [host Windows](windows/README.md) acompanha as versões de Android e Wear OS.
 O [contrato de recursos](docs/windows-host.md) separa o que cada PC oferece.

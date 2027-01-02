@@ -170,7 +170,7 @@ jobs:
             echo
             echo "Android signing certificate SHA-256: \`$cert\`"
             echo
-            echo "**ii tools for Windows $W (Windows 11 x64):** run \`ii-tools-windows-$W-x64-setup.exe\` or extract the entire \`ii-tools-windows-$W-x64.zip\` and open \`ii-tools-windows.exe\`. [Setup and pairing](https://github.com/$repo/tree/v$V/windows). Windows builds are unsigned. Verify their downloads with \`ii-tools-windows-$W-SHA256SUMS.txt\`."
+            echo "**ii tools for Windows $W (Windows 10 1809+ / 11 x64):** run \`ii-tools-windows-$W-x64-setup.exe\` or extract the entire \`ii-tools-windows-$W-x64.zip\` and open \`ii-tools-windows.exe\`. [Setup and pairing](https://github.com/$repo/tree/v$V/windows). Windows builds are unsigned. Verify their downloads with \`ii-tools-windows-$W-SHA256SUMS.txt\`."
           } > notes.md
           gh release create "v$V" \
             --verify-tag \

@@ -2,9 +2,6 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:IiTools" Title="ii tools">
-    <Window.SystemBackdrop>
-        <MicaBackdrop/>
-    </Window.SystemBackdrop>
     <Grid x:Name="Root" RowDefinitions="Auto,*">
         <Grid.Resources>
             <DataTemplate x:Key="NoticeCard" x:DataType="local:Notice">

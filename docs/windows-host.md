@@ -1,6 +1,6 @@
-# Suporte ao Windows 11 no ii tools (`iilink/1`)
+# Suporte ao Windows 10 e 11 no ii tools (`iilink/1`)
 
-O [aplicativo para Windows 11 x64](../windows/README.md) conecta o Android pelo
+O [aplicativo para Windows 10 (1809+) e 11 x64](../windows/README.md) conecta o Android pelo
 mesmo protocolo do shell ii. O celular pode manter um PC Linux e um PC Windows
 conectados ao mesmo tempo. Cada um anuncia seus recursos no `hello`.
 
@@ -57,7 +57,7 @@ Todas as extensões abaixo são aditivas e não exigem bump para `iilink/2`.
 ### 2.2 Granularidade do Second Screen (`screenMirror` / `screenExtend`)
 
 No shell Linux `ii` (Hyprland), a cap `"screen"` sempre habilitou tanto **Estender**
-(`hyprctl output create headless`) quanto **Espelhar**. No Windows 11, **Espelhar** usa
+(`hyprctl output create headless`) quanto **Espelhar**. No Windows, **Espelhar** usa
 a tela principal do Windows via GDI. A versão atual não cria uma saída virtual.
 
 Para permitir hosts que suportam apenas um dos modos sem quebrar shells antigos:
@@ -171,4 +171,4 @@ negocia TLS, pareia, abre o canal de vídeo, decodifica um quadro gerado em
 memória e verifica desativação, envio de arquivos, notificações, bloqueio
 e reconexão. O teste de empacotamento abre e fecha a janela duas vezes com
 um diretório de dados temporário. A captura GDI real, o desempenho e o toque
-precisam de validação em Windows 11 com um celular.
+precisam de validação em Windows 10 e 11 com um celular.

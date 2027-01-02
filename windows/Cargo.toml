@@ -4,7 +4,7 @@ name = "ii-tools-windows"
 version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Windows 11 host daemon for ii tools (iilink/1): TLS WebSocket server, LAN discovery, and Win32/WinRT system integrations."
+description = "Windows 10/11 host daemon for ii tools (iilink/1): TLS WebSocket server, LAN discovery, and Win32/WinRT system integrations."
 
 [dependencies]
 # A few threads, so that a slow call for one phone never holds up the others or the window.
